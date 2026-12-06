@@ -17,7 +17,7 @@ _log = logging.getLogger(__name__)
 # issues documents.get + batchUpdate; scraping can exceed that burst without throttling/retry.
 
 _LAST_WRITE_MONO = [0.0]
-_DOCUMENT_ID = "1GxDfL0Y5_62HniHOxDS9j1VdHIO22QohkK7UaOT-PtA"
+_DOCUMENT_ID = "1MqMScb_g4S6otzdAa6RPLQwpaqTB1Qs_zrXwgq9mItA"
 
 
 def _docs_write_delay_sec() -> float:
