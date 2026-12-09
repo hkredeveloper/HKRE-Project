@@ -15,6 +15,11 @@ from config import (
 from src.scraping import build_lookup_index
 from src.scraping.diagnostics import configure_scraper_logging
 from src.scraping.srpe_api import main_api, list_dev_ids
+from src.scraping.sales_arrangements import (
+    SalesArrangementCollector,
+    sa_collection_enabled,
+    sa_max_files_per_run_from_env,
+)
 
 # Local imports - Google services
 from src.google_services import (
@@ -52,6 +57,20 @@ if __name__ == "__main__":
     )
     devm_lookup = build_lookup_index(combined_df)
 
+    # Sales arrangements: own "sales arrangements" tab, created if missing.
+    # A failure here must not stop the main scrape.
+    sa_collector = None
+    if sa_collection_enabled():
+        try:
+            sa_collector = SalesArrangementCollector(
+                spreadsheet,
+                drive_service,
+                docs=docs,
+                max_files=sa_max_files_per_run_from_env(),
+            )
+        except Exception as exc:
+            update_log(docs, f"Sales arrangements disabled for this run: {exc}\n\n")
+
     # Create subfolder for t18m files
     t18ms_folder_id = create_drive_folder('t18m files', parent_id=folder_id)
 
@@ -69,6 +88,7 @@ if __name__ == "__main__":
         drive_service=drive_service,
         docs=docs,
         dev_ids=t18m_dev_ids,
+        sa_collector=sa_collector,
     )
     update_log(docs, "finished t18m\n\n")
 
@@ -88,6 +108,13 @@ if __name__ == "__main__":
         drive_service=drive_service,
         docs=docs,
         dev_ids=non_t18m_dev_ids,
+        sa_collector=sa_collector,
     )
 
+    if sa_collector is not None:
+        update_log(
+            docs,
+            f"Sales arrangements: {sa_collector.downloaded} collected, "
+            f"{sa_collector.failed} failed this run\n",
+        )
     update_log(docs, "finished non-t18m and automation")

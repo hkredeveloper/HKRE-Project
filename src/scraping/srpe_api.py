@@ -8,7 +8,8 @@ Entry points
 ------------
 list_dev_ids()            — ordered development ID strings by version
 build_devm_and_pdfs()     — per dev ID: (devm dict, PDF URL dicts)
-process_single_dev_api()  — full pipeline for one ID (DB diff, downloads, Sheet insert)
+process_single_dev_api()  — full pipeline for one ID (DB diff, downloads, Sheet insert,
+                            plus new sales arrangement files via sa_collector)
 main_api()                — loops over IDs for one version
 """
 
@@ -407,6 +408,16 @@ def _build_trx_download_url(token: str, file_id, file_name: str, dev_id: str) ->
     return f"{base}/{t}/{fid}/{fn}/en?devId={did}"
 
 
+def _build_sa_download_url(token: str, file_id, file_name: str, dev_id: str) -> str:
+    """Sales arrangement PDF — same shape as price (segment: salesArrangement)."""
+    base = f"{SRPE_BASE}/api/SrpeWebService/download/all_development_map/salesArrangement"
+    t = quote(str(token), safe="")
+    fid = quote(str(file_id), safe="")
+    fn = quote(str(file_name), safe="")
+    did = quote(str(dev_id), safe="")
+    return f"{base}/{t}/{fid}/{fn}/en?devId={did}"
+
+
 # ---------------------------------------------------------------------------
 # API calls
 # ---------------------------------------------------------------------------
@@ -680,6 +691,28 @@ def _extract_clean(data: dict, dev_id_str: str, area_hint: dict = None) -> dict:
             "download_url": dl_url,
         })
 
+    sales_arrangement_files = []
+    seen_sa_ids = set()
+    for item in result.get("salesArrangements") or []:
+        f = item.get("file") or {}
+        fid = f.get("id") or item.get("id")
+        fn = f.get("fileName")
+        if not fid or str(fid) in seen_sa_ids:
+            continue
+        seen_sa_ids.add(str(fid))
+        sales_arrangement_files.append({
+            "file_id": str(fid),
+            "file_name": fn,
+            "serial_no": item.get("serialNo"),
+            "file_size": f.get("fileSize"),
+            "date_of_printing": item.get("dateOfPrinting"),
+            "submission_time": f.get("submissionTime"),
+            "download_url": (
+                _build_sa_download_url(token, fid, fn, dev_id_str)
+                if token and fn else None
+            ),
+        })
+
     dev_popup_msg = dev.get("devpopupmsg") or {}
 
     return {
@@ -696,6 +729,7 @@ def _extract_clean(data: dict, dev_id_str: str, area_hint: dict = None) -> dict:
         "sales_brochure_files": sales_brochure_info,
         "register_of_transactions_files": transaction_files,
         "price_list_files": price_list_files,
+        "sales_arrangement_files": sales_arrangement_files,
     }
 
 
@@ -835,6 +869,9 @@ def build_devm_and_pdfs(dev_id: str, area_hint: dict = None) -> tuple:
         "sales_brochure_pdf": sales_brochure_pdf,
         "register_of_transactions_pdf": rt_pdf,
         "price_orders_pdf": po_pdf,
+        # List of SA file dicts (not a text-key -> URL map like the others);
+        # handled by src.scraping.sales_arrangements, never by process_property_pdfs.
+        "sales_arrangements": clean.get("sales_arrangement_files") or [],
     }
     return devm, pdfs
 
@@ -862,9 +899,13 @@ def process_single_dev_api(
     already_uploaded_pdfs: set,
     logged_updates_for_rows: set,
     identity_hints_by_dev_id: dict = None,
+    sa_collector=None,
 ):
     """
     Process one development via the API path.
+
+    sa_collector – optional SalesArrangementCollector; new SA files are collected
+    for every development, independent of the devm change check below.
 
     Returns True if a retryable error occurred (caller should retry the same
     dev_id), False on success or unrecoverable skip.
@@ -886,9 +927,20 @@ def process_single_dev_api(
         update_log(docs, f"API fetch failed for dev_id {dev_id}: {exc}\nSkipping.\n\n")
         return False
 
+    sa_files = pdfs.pop("sales_arrangements", [])
+
     name_cleaned = (devm.get("name") or "").replace("\n", "")
     if not is_retry:
         update_log(docs, f"==== Development {dev_index} {name_cleaned} begins ====\n")
+
+    # Sales arrangements: tracked in their own sheet tab by SRPE file id, so
+    # they run before (and regardless of) the devm SB/RT/PO comparison.
+    if sa_collector is not None and sa_files:
+        try:
+            sa_collector.collect(dev_id, devm, sa_files)
+        except Exception as exc:
+            _log.warning("SA collection failed for dev_id=%s: %s", dev_id, exc)
+            update_log(docs, f"Sales arrangements failed for dev_id {dev_id}: {exc}\n")
 
     # ------------------------------------------------------------------
     # 2. Check database
@@ -1057,6 +1109,7 @@ def main_api(
     drive_service,
     docs,
     dev_ids: list = None,
+    sa_collector=None,
 ):
     """
     Main API scraping loop over development IDs by version (**t18m** or **non-t18m**).
@@ -1068,6 +1121,9 @@ def main_api(
     transactions_folder_id = create_drive_folder("Transactions", parent_id=run_folder_id)
 
     sb_dir, rt_dir, po_dir = get_download_directories(version, "")
+
+    if sa_collector is not None:
+        sa_collector.set_run_context(version, run_folder_id)
 
     if dev_ids is None:
         dev_ids = list_dev_ids(version=version)
@@ -1104,6 +1160,7 @@ def main_api(
                 already_uploaded_pdfs=already_uploaded_pdfs,
                 logged_updates_for_rows=logged_updates_for_rows,
                 identity_hints_by_dev_id=identity_hints_by_dev_id,
+                sa_collector=sa_collector,
             )
             if should_retry:
                 time.sleep(5)

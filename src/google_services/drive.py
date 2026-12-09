@@ -77,3 +77,4 @@ def upload_file_to_gdrive(file_path, filename, drive_service, parent_folder_id=N
         fields='id'
     ).execute()
     _log.info("Uploaded: %s (ID: %s)", filename, file.get('id'))
+    return file.get('id')
