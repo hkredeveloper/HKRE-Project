@@ -217,4 +217,4 @@ jobs:
           case "$LIMIT_DEVS" in
             ''|*[!0-9]*) echo "limit_devs must be a positive integer, got: $LIMIT_DEVS" >&2; exit 1 ;;
           esac
-          python scripts/backfill_sales_arrangements.py --limit-devs 3
+          python scripts/backfill_sales_arrangements.py --dry-run --limit-devs "$LIMIT_DEVS"
