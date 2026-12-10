@@ -38,6 +38,7 @@ def main():
     ap.add_argument("--start", type=int, default=1, help="1-based development index to start from")
     ap.add_argument("--keep-local", action="store_true", help="keep PDFs under data/<version>/sales arrangements/")
     ap.add_argument("--sleep", type=float, default=2.0, help="seconds between downloads (default 2)")
+    ap.add_argument("--dev-ids", default="", help="comma-separated devIds to process instead of the listings (ignores --start/--limit-devs)")
     ap.add_argument("--docs-log", action="store_true", help="also write progress to the Google Docs run log")
     args = ap.parse_args()
 
@@ -64,6 +65,14 @@ def main():
     total = len(dev_versions)
     print(f"{total} developments in SRPE listings")
 
+    if args.dev_ids:
+        wanted = [d.strip() for d in args.dev_ids.split(",") if d.strip()]
+        vmap = dict(dev_versions)
+        dev_versions = [(d, vmap.get(d, "non-t18m")) for d in wanted]
+        total = len(dev_versions)
+        args.start, args.limit_devs = 1, 0
+        print(f"Processing {total} given devIds: {', '.join(wanted)}")
+
     collector = SalesArrangementCollector(
         spreadsheet,
         drive_service,
@@ -75,19 +84,14 @@ def main():
     )
     print(f"{len(collector.known_ids)} SA files already in the sheet tab")
 
+    # The backfill Drive folder is created only when the first file is about to be saved.
     backfill_folder_id = None
-    if not args.dry_run:
-        today = datetime.now().strftime("%Y-%m-%d")
-        backfill_folder_id = create_drive_folder(
-            f"Sales Arrangements Backfill - {today}", parent_id=PARENT_FOLDER_ID
-        )
 
     end = total if not args.limit_devs else min(total, args.start - 1 + args.limit_devs)
     t0 = time.time()
     failed_devs = []
     for idx in range(args.start, end + 1):
         dev_id, version = dev_versions[idx - 1]
-        collector.set_run_context(version, backfill_folder_id)
         try:
             devm, pdfs = build_devm_and_pdfs(dev_id)
         except Exception as exc:
@@ -98,6 +102,12 @@ def main():
         sa_files = pdfs.get("sales_arrangements") or []
         name = " ".join(str(devm.get("name") or "").split())
         n_new = len(collector.new_files(sa_files))
+        if n_new and not args.dry_run and backfill_folder_id is None:
+            backfill_folder_id = create_drive_folder(
+                f"Sales Arrangements Backfill - {datetime.now().strftime('%Y-%m-%d')}",
+                parent_id=PARENT_FOLDER_ID,
+            )
+        collector.set_run_context(version, backfill_folder_id)
         try:
             got = collector.collect(dev_id, devm, sa_files) if n_new else 0
         except Exception as exc:

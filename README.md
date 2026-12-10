@@ -76,6 +76,7 @@ The weekly run also collects SRPE **Sales Arrangement** PDFs (`src/scraping/sale
 ```bash
 python scripts/backfill_sales_arrangements.py --dry-run        # count only, writes nothing
 python scripts/backfill_sales_arrangements.py --limit-devs 3   # small trial
+python scripts/backfill_sales_arrangements.py --dev-ids 8708,10945   # only these devIds
 python scripts/backfill_sales_arrangements.py                  # full backfill (~16k files)
 ```
 Safe to stop and re-run: files already in the tab are skipped. Add `--keep-local` to keep PDF copies under `data/<version>/sales arrangements/`.
