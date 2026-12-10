@@ -25,7 +25,7 @@ concurrency:
 jobs:
   dry-run:
     runs-on: ubuntu-latest
-    timeout-minutes: 135
+    timeout-minutes: 30
 
     env:
       PYTHONUNBUFFERED: "1"
@@ -217,4 +217,4 @@ jobs:
           case "$LIMIT_DEVS" in
             ''|*[!0-9]*) echo "limit_devs must be a positive integer, got: $LIMIT_DEVS" >&2; exit 1 ;;
           esac
-          python scripts/backfill_sales_arrangements.py --max-files 1400 --max-minutes 115
+          python scripts/backfill_sales_arrangements.py --dry-run --limit-devs "$LIMIT_DEVS"
