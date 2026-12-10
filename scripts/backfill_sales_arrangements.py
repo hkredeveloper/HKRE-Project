@@ -39,6 +39,8 @@ def main():
     ap.add_argument("--keep-local", action="store_true", help="keep PDFs under data/<version>/sales arrangements/")
     ap.add_argument("--sleep", type=float, default=2.0, help="seconds between downloads (default 2)")
     ap.add_argument("--dev-ids", default="", help="comma-separated devIds to process instead of the listings (ignores --start/--limit-devs)")
+    ap.add_argument("--max-files", type=int, default=0, help="stop after collecting this many files (0 = no cap)")
+    ap.add_argument("--max-minutes", type=float, default=0, help="stop starting new files after this many minutes (0 = no limit)")
     ap.add_argument("--docs-log", action="store_true", help="also write progress to the Google Docs run log")
     args = ap.parse_args()
 
@@ -77,10 +79,11 @@ def main():
         spreadsheet,
         drive_service,
         docs=docs,
-        max_files=None,
+        max_files=(args.max_files or None),
         keep_local=args.keep_local,
         dry_run=args.dry_run,
         download_sleep=args.sleep,
+        deadline=(time.time() + args.max_minutes * 60 if args.max_minutes else None),
     )
     print(f"{len(collector.known_ids)} SA files already in the sheet tab")
 
@@ -91,6 +94,12 @@ def main():
     t0 = time.time()
     failed_devs = []
     for idx in range(args.start, end + 1):
+        if args.max_files and collector.downloaded >= args.max_files:
+            print(f"Stopping: reached --max-files {args.max_files} before devId index {idx}/{total}")
+            break
+        if collector.deadline and time.time() >= collector.deadline:
+            print(f"Stopping: reached --max-minutes {args.max_minutes} before devId index {idx}/{total}")
+            break
         dev_id, version = dev_versions[idx - 1]
         try:
             devm, pdfs = build_devm_and_pdfs(dev_id)
@@ -124,6 +133,9 @@ def main():
         f"\nDone. {collector.downloaded} SA files {'would be collected' if args.dry_run else 'collected'}, "
         f"{collector.failed} file failures, {len(failed_devs)} development failures."
     )
+    elapsed_min = (time.time() - t0) / 60
+    rate = collector.downloaded / elapsed_min if elapsed_min > 0 else 0.0
+    print(f"Elapsed {elapsed_min:.1f} min, {rate:.1f} files/min")
     if failed_devs:
         print("Re-run to retry; failed devIds: " + ", ".join(failed_devs))
 

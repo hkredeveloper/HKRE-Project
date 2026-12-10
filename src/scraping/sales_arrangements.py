@@ -112,6 +112,7 @@ class SalesArrangementCollector:
     max_files    – cap on downloads for this collector's lifetime (None = no cap)
     keep_local   – keep downloaded PDFs under data/<version>/sales arrangements/
     dry_run      – only count what would be collected; no download/upload/sheet write
+    deadline     – epoch seconds after which no further file is started (None = no limit)
     """
 
     def __init__(
@@ -123,6 +124,7 @@ class SalesArrangementCollector:
         keep_local=False,
         dry_run=False,
         download_sleep=2.0,
+        deadline=None,
     ):
         self.spreadsheet = spreadsheet
         self.drive_service = drive_service
@@ -131,6 +133,7 @@ class SalesArrangementCollector:
         self.keep_local = keep_local
         self.dry_run = dry_run
         self.download_sleep = download_sleep
+        self.deadline = deadline
 
         self.version = "non-t18m"
         self._parent_folder_id = None
@@ -250,6 +253,8 @@ class SalesArrangementCollector:
         collected = 0
         for f in todo:
             if self.max_files is not None and self.downloaded >= self.max_files:
+                break
+            if self.deadline and time.time() >= self.deadline:
                 break
             row = self._collect_one(dev_id, devm, f, folder_id, local_dir)
             if row is None:
