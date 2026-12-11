@@ -53,6 +53,8 @@ HKRE App/
 - `config/settings.py` — SRPE API endpoints/referers, data dirs, credentials path, `PARENT_FOLDER_ID`.
 - Environment: `.env` is loaded automatically when present (`python-dotenv`).
 - **`HKRE_SKIP_METADATA_SHEET_INSERT`:** omit or set **`1`** to skip spreadsheet prepends when only metadata/note/date columns drift; set **`0`** if you still want those cells refreshed (prepend at row 2).
+- **`HKRE_LOG_DOC_ID`:** override the default Google Docs log document ID (default: `1MqMScb_g4S6otzdAa6RPLQwpaqTB1Qs_zrXwgq9mItA`).
+- **`HKRE_LOG_DOC_CHAR_THRESHOLD`:** character threshold to trigger new log document creation (default: `1000000` — 1 million characters).
 - **GitHub Actions:** workflow uses **`HKRE_USE_OAUTH_FOR_SHEETS=1`** (OAuth for Sheets+Docs+Drive). Set secrets **`GOOGLE_TOKEN_JSON_B64`** and **`GOOGLE_OAUTH_JSON`** (see YAML header). Locally, using **`GOOGLE_CREDS_JSON`** without that flag requires **sharing the devm Sheet** with the service account or Google returns **403**.
 
 ## Requirements (requirements.txt)

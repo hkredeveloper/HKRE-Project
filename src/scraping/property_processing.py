@@ -411,6 +411,7 @@ def process_property_pdfs(
     development_name,
     version,
     docs,
+    log_doc_id: str = None,
     missing_fields=None,
     devm_nolines=None,
     already_uploaded=None,
@@ -465,6 +466,7 @@ def process_property_pdfs(
             pdf_dict, dest_dir, property_folder_id, drive_service,
             prices_folder_id, transactions_folder_id,
             development_name, version, docs,
+            log_doc_id=log_doc_id,
             already_uploaded=already_uploaded,
         )
 

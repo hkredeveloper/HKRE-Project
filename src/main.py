@@ -29,7 +29,7 @@ from src.google_services import (
 # ============================================================================
 
 # Initialize all Google services in one call (Sheets, Docs, and Drive)
-spreadsheet, docs, drive_service = initialize_google_services()
+spreadsheet, docs, drive_service, log_doc_id = initialize_google_services()
 
 
 if __name__ == "__main__":
@@ -58,7 +58,7 @@ if __name__ == "__main__":
     # ============================================================================
     # Scrape t18m properties
     # ============================================================================
-    update_log(docs, f"Date of Scrape: {today_date}\nFor t18m\n\n")
+    update_log(docs, f"Date of Scrape: {today_date}\nFor t18m\n\n", doc_id=log_doc_id)
     t18m_dev_ids = list_dev_ids(version="t18m")
     main_api(
         version="t18m",
@@ -70,13 +70,13 @@ if __name__ == "__main__":
         docs=docs,
         dev_ids=t18m_dev_ids,
     )
-    update_log(docs, "finished t18m\n\n")
+    update_log(docs, "finished t18m\n\n", doc_id=log_doc_id)
 
     # ============================================================================
     # Scrape non-t18m properties
     # ============================================================================
     non_t18ms_folder_id = create_drive_folder('non-t18m files', parent_id=folder_id)
-    update_log(docs, f"For non-t18m\n\n")
+    update_log(docs, f"For non-t18m\n\n", doc_id=log_doc_id)
 
     non_t18m_dev_ids = list_dev_ids(version="non-t18m")
     main_api(
@@ -90,4 +90,4 @@ if __name__ == "__main__":
         dev_ids=non_t18m_dev_ids,
     )
 
-    update_log(docs, "finished non-t18m and automation")
+    update_log(docs, "finished non-t18m and automation", doc_id=log_doc_id)

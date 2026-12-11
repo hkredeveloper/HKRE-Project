@@ -16,6 +16,9 @@ from .settings import (
     T18M_DIR,
     NON_T18M_DIR,
     CREDENTIALS_FILE,
+    LOG_DOC_ID,
+    LOG_DOC_CHAR_THRESHOLD,
+    DEFAULT_LOG_DOC_ID,
 )
 
 __all__ = [
@@ -33,4 +36,7 @@ __all__ = [
     "T18M_DIR",
     "NON_T18M_DIR",
     "CREDENTIALS_FILE",
+    "LOG_DOC_ID",
+    "LOG_DOC_CHAR_THRESHOLD",
+    "DEFAULT_LOG_DOC_ID",
 ]

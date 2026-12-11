@@ -168,6 +168,7 @@ def process_single_pdf_http(
     prices_folder_id,
     trans_folder_id,
     docs,
+    log_doc_id: str = None,
     timeout=120,
 ):
     """
@@ -190,14 +191,14 @@ def process_single_pdf_http(
                 if chunk:
                     fh.write(chunk)
     except Exception as exc:
-        update_log(docs, f"HTTP download failed for {filename}: {exc}. Skipping.\n")
+        update_log(docs, f"HTTP download failed for {filename}: {exc}. Skipping.\n", doc_id=log_doc_id)
         return False, False
 
     if not os.path.exists(file_path):
-        update_log(docs, f"Expected downloaded file not found: {file_path}\n")
+        update_log(docs, f"Expected downloaded file not found: {file_path}\n", doc_id=log_doc_id)
         return False, False
 
-    update_log(docs, f"Downloaded: {filename}.\n")
+    update_log(docs, f"Downloaded: {filename}.\n", doc_id=log_doc_id)
 
     upload_pdf_with_retry(file_path, filename, drive_service, parent_folder_id)
     convert_and_upload_csv(
@@ -222,6 +223,7 @@ def download_pdf_http(
     development_name,
     version,
     docs,
+    log_doc_id: str = None,
     already_uploaded=None,
 ):
     """
@@ -243,6 +245,7 @@ def download_pdf_http(
             prices_folder_id=prices_folder_id,
             trans_folder_id=trans_folder_id,
             docs=docs,
+            log_doc_id=log_doc_id,
         )
 
         if success and already_uploaded is not None:

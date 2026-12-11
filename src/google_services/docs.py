@@ -8,8 +8,11 @@ import os
 import random
 import ssl
 import time
+from datetime import datetime
 
 from googleapiclient.errors import HttpError
+
+from config import LOG_DOC_ID, LOG_DOC_CHAR_THRESHOLD
 
 _log = logging.getLogger(__name__)
 
@@ -17,7 +20,6 @@ _log = logging.getLogger(__name__)
 # issues documents.get + batchUpdate; scraping can exceed that burst without throttling/retry.
 
 _LAST_WRITE_MONO = [0.0]
-_DOCUMENT_ID = "1MqMScb_g4S6otzdAa6RPLQwpaqTB1Qs_zrXwgq9mItA"
 
 
 def _docs_write_delay_sec() -> float:
@@ -40,7 +42,74 @@ def _throttle_writes():
         time.sleep(wait)
 
 
-def update_log(docs, text):
+def get_doc_char_count(docs, doc_id=None):
+    """
+    Get the total character count of a Google Doc.
+    
+    Args:
+        docs: Google Docs API service object
+        doc_id: Document ID (defaults to LOG_DOC_ID from config)
+    
+    Returns:
+        Total character count of the document text content
+    """
+    if doc_id is None:
+        doc_id = LOG_DOC_ID
+    
+    try:
+        document = docs.documents().get(documentId=doc_id).execute()
+        body = document.get("body", {}) or {}
+        content = body.get("content", []) or []
+        
+        total_chars = 0
+        for element in content:
+            if "paragraph" in element:
+                paragraph = element["paragraph"]
+                for elem in paragraph.get("elements", []):
+                    text_run = elem.get("textRun", {})
+                    content_text = text_run.get("content", "")
+                    total_chars += len(content_text)
+        
+        return total_chars
+    except Exception as e:
+        _log.error("Failed to get document character count: %s", e)
+        return 0
+
+
+def create_new_log_doc(drive_service, parent_folder_id=None):
+    """
+    Create a new Google Doc for logging.
+    
+    Args:
+        drive_service: Google Drive API service object
+        parent_folder_id: Optional parent folder ID
+    
+    Returns:
+        New document ID
+    """
+    try:
+        doc_name = f"HKRE Scrape Log - {datetime.now().strftime('%Y-%m-%d %H:%M')}"
+        body = {
+            "name": doc_name,
+            "mimeType": "application/vnd.google-apps.document"
+        }
+        if parent_folder_id:
+            body["parents"] = [parent_folder_id]
+        
+        new_doc = drive_service.files().create(
+            body=body,
+            fields="id"
+        ).execute()
+        
+        new_doc_id = new_doc["id"]
+        _log.info("Created new log document: %s (ID: %s)", doc_name, new_doc_id)
+        return new_doc_id
+    except Exception as e:
+        _log.error("Failed to create new log document: %s", e)
+        raise
+
+
+def update_log(docs, text, doc_id=None):
     """
     Append text to the Google Docs log document.
 
@@ -51,6 +120,9 @@ def update_log(docs, text):
     if os.getenv("HKRE_SKIP_DOCS_LOG", "").strip().lower() in ("1", "true", "yes"):
         return
 
+    if doc_id is None:
+        doc_id = LOG_DOC_ID
+
     backoff = float(os.getenv("HKRE_DOCS_429_RETRY_BASE_SEC", "4"))
 
     # Retry transient 429 RESOURCE_EXHAUSTED from Docs write quota.
@@ -58,7 +130,7 @@ def update_log(docs, text):
         try:
             _throttle_writes()
 
-            document = docs.documents().get(documentId=_DOCUMENT_ID).execute()
+            document = docs.documents().get(documentId=doc_id).execute()
             body = document.get("body", {}) or {}
             content = body.get("content", []) or []
 
@@ -80,7 +152,7 @@ def update_log(docs, text):
             ]
 
             result = docs.documents().batchUpdate(
-                documentId=_DOCUMENT_ID, body={"requests": requests_payload}
+                documentId=doc_id, body={"requests": requests_payload}
             ).execute()
 
             _LAST_WRITE_MONO[0] = time.monotonic()

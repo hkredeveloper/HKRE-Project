@@ -69,3 +69,16 @@ NON_T18M_DIR = DATA_DIR / "non-t18m"
 
 # Credentials file path
 CREDENTIALS_FILE = BASE_DIR / "config" / "credentials.json"
+
+# ============================================================================
+# Google Docs Log Configuration
+# ============================================================================
+
+# Default log document ID (can be overridden by HKRE_LOG_DOC_ID env var)
+DEFAULT_LOG_DOC_ID = "1MqMScb_g4S6otzdAa6RPLQwpaqTB1Qs_zrXwgq9mItA"
+
+# Character threshold to trigger new log document creation (1 million chars)
+LOG_DOC_CHAR_THRESHOLD = int(os.getenv("HKRE_LOG_DOC_CHAR_THRESHOLD", "1000000"))
+
+# Get log document ID from environment or use default
+LOG_DOC_ID = os.getenv("HKRE_LOG_DOC_ID", DEFAULT_LOG_DOC_ID)

@@ -858,9 +858,10 @@ def process_single_dev_api(
     transactions_folder_id: str,
     version: str,
     docs,
-    cached_folder_ids: dict,
-    already_uploaded_pdfs: set,
-    logged_updates_for_rows: set,
+    log_doc_id: str = None,
+    cached_folder_ids: dict = None,
+    already_uploaded_pdfs: set = None,
+    logged_updates_for_rows: set = None,
     identity_hints_by_dev_id: dict = None,
 ):
     """
@@ -883,12 +884,12 @@ def process_single_dev_api(
         devm, pdfs = build_devm_and_pdfs(dev_id, area_hint=area_hint)
     except Exception as exc:
         _log.warning("build_devm_and_pdfs failed for dev_id=%s: %s", dev_id, exc)
-        update_log(docs, f"API fetch failed for dev_id {dev_id}: {exc}\nSkipping.\n\n")
+        update_log(docs, f"API fetch failed for dev_id {dev_id}: {exc}\nSkipping.\n\n", doc_id=log_doc_id)
         return False
 
     name_cleaned = (devm.get("name") or "").replace("\n", "")
     if not is_retry:
-        update_log(docs, f"==== Development {dev_index} {name_cleaned} begins ====\n")
+        update_log(docs, f"==== Development {dev_index} {name_cleaned} begins ====\n", doc_id=log_doc_id)
 
     # ------------------------------------------------------------------
     # 2. Check database
@@ -928,7 +929,7 @@ def process_single_dev_api(
     if found:
         _log.info("devId %s: sheet matches — skipping", dev_id)
         elapsed = (time.time() - start_time) / 60
-        update_log(docs, f"finished devm {dev_index} in {elapsed:.2f} min\n\n")
+        update_log(docs, f"finished devm {dev_index} in {elapsed:.2f} min\n\n", doc_id=log_doc_id)
         return False
 
     metadata_only_fields = {"sb_note", "sbe_date", "rt_note", "rt_date", "po_note"}
@@ -945,7 +946,7 @@ def process_single_dev_api(
                 ", ".join(missing_fields),
             )
             elapsed = (time.time() - start_time) / 60
-            update_log(docs, f"finished devm {dev_index} in {elapsed:.2f} min\n\n")
+            update_log(docs, f"finished devm {dev_index} in {elapsed:.2f} min\n\n", doc_id=log_doc_id)
             return False
 
         _log.info(
@@ -958,7 +959,7 @@ def process_single_dev_api(
         already_uploaded_pdfs.clear()
         logged_updates_for_rows.discard(dev_index)
         elapsed = (time.time() - start_time) / 60
-        update_log(docs, f"finished devm {dev_index} in {elapsed:.2f} min\n\n")
+        update_log(docs, f"finished devm {dev_index} in {elapsed:.2f} min\n\n", doc_id=log_doc_id)
         return False
 
     # ------------------------------------------------------------------
@@ -966,14 +967,14 @@ def process_single_dev_api(
     # ------------------------------------------------------------------
     if is_new:
         if is_retry:
-            update_log(docs, f"Retrying dev_id {dev_id} ({display_name}) — continuing downloads for new file.\n")
+            update_log(docs, f"Retrying dev_id {dev_id} ({display_name}) — continuing downloads for new file.\n", doc_id=log_doc_id)
         else:
-            update_log(docs, f"New File: {display_name}\n")
+            update_log(docs, f"New File: {display_name}\n", doc_id=log_doc_id)
             logged_updates_for_rows.add(dev_index)
         missing_fields = None  # download all PDFs for new property
     else:
         if is_retry:
-            update_log(docs, f"Retrying dev_id {dev_id} ({display_name}) — updates unchanged.\n")
+            update_log(docs, f"Retrying dev_id {dev_id} ({display_name}) — updates unchanged.\n", doc_id=log_doc_id)
         else:
             devm_display = devm_display_for_log(devm)
             update_log(
@@ -984,6 +985,7 @@ def process_single_dev_api(
                     for u in updates_list
                 )
                 + "\n",
+                doc_id=log_doc_id,
             )
         logged_updates_for_rows.add(dev_index)
 
@@ -1020,6 +1022,7 @@ def process_single_dev_api(
         development_name=devm_nolines["name"],
         version=version,
         docs=docs,
+        log_doc_id=log_doc_id,
         missing_fields=missing_fields,
         devm_nolines=devm_for_download_mapping,
         already_uploaded=already_uploaded_pdfs,
@@ -1039,7 +1042,7 @@ def process_single_dev_api(
     logged_updates_for_rows.discard(dev_index)
 
     elapsed = (time.time() - start_time) / 60
-    update_log(docs, f"finished devm {dev_index} in {elapsed:.2f} min\n\n")
+    update_log(docs, f"finished devm {dev_index} in {elapsed:.2f} min\n\n", doc_id=log_doc_id)
     return False
 
 
@@ -1057,12 +1060,14 @@ def main_api(
     drive_service,
     docs,
     dev_ids: list = None,
+    log_doc_id: str = None,
 ):
     """
     Main API scraping loop over development IDs by version (**t18m** or **non-t18m**).
 
     start_idx  – 1-based index into dev_ids; acts as resume cursor.
     dev_ids    – pre-fetched list; fetched fresh if None.
+    log_doc_id – optional Google Docs document ID for logging (uses default if None)
     """
     prices_folder_id = create_drive_folder("Prices", parent_id=run_folder_id)
     transactions_folder_id = create_drive_folder("Transactions", parent_id=run_folder_id)
@@ -1100,6 +1105,7 @@ def main_api(
                 transactions_folder_id=transactions_folder_id,
                 version=version,
                 docs=docs,
+                log_doc_id=log_doc_id,
                 cached_folder_ids=cached_folder_ids,
                 already_uploaded_pdfs=already_uploaded_pdfs,
                 logged_updates_for_rows=logged_updates_for_rows,
@@ -1118,6 +1124,7 @@ def main_api(
                     docs,
                     f"Error at dev_id {dev_id} (index {idx}): {err_name}: {err_msg}\n"
                     f"Retrying same dev.\n\n",
+                    doc_id=log_doc_id,
                 )
             except Exception:
                 _log.warning(
@@ -1131,7 +1138,7 @@ def main_api(
             continue
 
     try:
-        update_log(docs, f"Total time: {(time.time() - tl_loop) / 60:.2f} min\n\n")
+        update_log(docs, f"Total time: {(time.time() - tl_loop) / 60:.2f} min\n\n", doc_id=log_doc_id)
     except Exception:
         _log.warning("Could not append total time to Docs log", exc_info=True)
     return idx

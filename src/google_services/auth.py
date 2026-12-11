@@ -175,14 +175,39 @@ def get_drive_service():
 def initialize_google_services():
     """
     Initialize all Google services (Sheets, Docs, and Drive) in one call.
+    Also checks log document size and creates a new one if it exceeds the threshold.
     
-
+    Returns:
+        tuple: (spreadsheet, docs, drive_service, log_doc_id)
     """
+    from config import LOG_DOC_ID, LOG_DOC_CHAR_THRESHOLD, PARENT_FOLDER_ID
+    from .docs import get_doc_char_count, create_new_log_doc
+    
     # Authenticate for Sheets and Docs (service account)
     spreadsheet, docs = google_auth()
     
     # Authenticate for Drive (OAuth)
     drive_service = get_drive_service()
     
-    return spreadsheet, docs, drive_service
+    # Check log document size and create new one if needed
+    log_doc_id = LOG_DOC_ID
+    try:
+        char_count = get_doc_char_count(docs, log_doc_id)
+        _log = __import__('logging').getLogger(__name__)
+        _log.info("Current log document character count: %s", char_count)
+        
+        if char_count >= LOG_DOC_CHAR_THRESHOLD:
+            _log.warning(
+                "Log document exceeds threshold (%s >= %s). Creating new log document.",
+                char_count, LOG_DOC_CHAR_THRESHOLD
+            )
+            # Create new log doc in the same parent folder as the scrape runs
+            new_doc_id = create_new_log_doc(drive_service, PARENT_FOLDER_ID)
+            log_doc_id = new_doc_id
+            _log.info("Switched to new log document: %s", log_doc_id)
+    except Exception as e:
+        _log = __import__('logging').getLogger(__name__)
+        _log.warning("Could not check/create log document, using default: %s", e)
+    
+    return spreadsheet, docs, drive_service, log_doc_id
 
