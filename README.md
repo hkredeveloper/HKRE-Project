@@ -63,6 +63,24 @@ HKRE App/
 
 Java is required separately for Tabula-based PDF conversion.
 
+## Sales Arrangements
+
+The weekly run also collects SRPE **Sales Arrangement** PDFs (`src/scraping/sales_arrangements.py`).
+
+- Tracked in the **`sales arrangements`** tab of the devm spreadsheet: a long table, one row per SA file (dev_id, version, development name, phase, sa_file_id, file name, date of printing, submission time, size, Drive link, collected date). The tab is created automatically on first use.
+- A file is new when its SRPE `sa_file_id` is not yet in that tab. This is separate from the devm SB/RT/PO comparison, which is unchanged.
+- New files are uploaded to Drive under `<run folder>/Sales Arrangements/<development> [devId]/`.
+- `HKRE_COLLECT_SALES_ARRANGEMENTS=0` turns it off; `HKRE_SA_MAX_FILES_PER_RUN` caps downloads per run (default 500, `0` = no cap).
+
+**One-off backfill (run locally, not in GitHub Actions):**
+```bash
+python scripts/backfill_sales_arrangements.py --dry-run        # count only, writes nothing
+python scripts/backfill_sales_arrangements.py --limit-devs 3   # small trial
+python scripts/backfill_sales_arrangements.py --dev-ids 8708,10945   # only these devIds
+python scripts/backfill_sales_arrangements.py                  # full backfill (~16k files)
+```
+Safe to stop and re-run: files already in the tab are skipped. Add `--keep-local` to keep PDF copies under `data/<version>/sales arrangements/`.
+
 ## Notes for Future RAs:
 
 ### If Github Action Fails:

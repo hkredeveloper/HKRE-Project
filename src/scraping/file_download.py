@@ -82,12 +82,12 @@ def upload_pdf_with_retry(file_path, filename, drive_service, parent_folder_id, 
     Upload a PDF file to Google Drive with retry logic and exponential backoff.
     
     Returns:
-        True if upload successful, False otherwise
+        The Drive file id (truthy) if upload successful, False otherwise
     """
     for attempt in range(max_attempts):
         try:
-            upload_file_to_gdrive(file_path, filename, drive_service, parent_folder_id)
-            return True
+            file_id = upload_file_to_gdrive(file_path, filename, drive_service, parent_folder_id)
+            return file_id or True
         except Exception as e:
             _log.warning("Upload failed for %s, attempt %s: %s", filename, attempt + 1, e)
             if attempt < max_attempts - 1:
