@@ -68,8 +68,9 @@ Java is required separately for Tabula-based PDF conversion.
 Each new price list (`…PO.PDF`, `…PR.PDF`) and register of transactions (`…RT.PDF`) is converted to a CSV in `Prices` / `Transactions` by `src/converters/convert.py`. It tries the steps below in order and stops at the first whose CSV holds what the PDF's text holds:
 
 1. **`tabula`**: Tabula as before (stream mode, table guessing on), with a time limit of 90 seconds or 2 seconds per page, at most 15 minutes. A file that converts here gets the same CSV as before.
-2. **`tabula_noguess`**: Tabula with the table-guessing step off. That step is what crashes or runs for minutes on some PDFs.
-3. **`reader_text`** (price lists): a reader that takes the words and their positions straight from the PDF (`src/converters/price_list_reader.py`). Its CSV has a different layout: one line per unit (description, area, price, unit rate), each checked arithmetically; a unit with a price history gets one line per price, oldest first, with the area on the first only. **`text_tables`** (registers, up to 200 pages): PyMuPDF's table finder, a raw grid like Tabula's.
+2. **`reader_text`** (price lists only): a reader that takes the words and their positions straight from the PDF (`src/converters/price_list_reader.py`). Its CSV has a different layout: one line per unit (description, area, price, unit rate), each checked arithmetically; a unit with a price history gets one line per price, oldest first, with the area on the first only. Its CSV is accepted when at most 5% of the rows (or one row) fail the checks and every price has a unit.
+3. **`tabula_noguess`**: Tabula with the table-guessing step off. That step is what crashes or runs for minutes on some PDFs. Registers go straight to this step.
+4. **`text_tables`** (registers only, up to 200 pages): PyMuPDF's table finder, a raw grid like Tabula's.
 
 Two checks decide (`src/converters/page_check.py`): a page check before conversion (does each page have readable text?) and a completeness check after it (does the CSV hold the PDF's area figures, or for a register the prices before its remarks?).
 

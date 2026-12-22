@@ -8,12 +8,13 @@ what the PDF's text holds (page_check.csv_complete):
   1. tabula          Tabula as the weekly job always ran it (stream, guess on),
                      now with a time limit (90 s, more for long files). A file that converts here gets
                      exactly the CSV it always got.
-  2. tabula_noguess  Tabula with the table-guessing step off. That step renders
+  2. reader_text     Price lists only: the word-position reader (one checked row
+                     per price, a different layout from Tabula's). Accepted when
+                     it rejects few rows and leaves no price without a unit.
+  3. tabula_noguess  Tabula with the table-guessing step off. That step renders
                      the page and is what crashes or runs for minutes on some
-                     files.
-  3. reader_text     Price lists: the word-position reader (one checked row per
-                     unit, a different layout from Tabula's).
-     text_tables     Registers: PyMuPDF's table finder (raw grid).
+                     files. (For registers this is the second step.)
+  4. text_tables     Registers only: PyMuPDF's table finder (raw grid).
 
 If no step is complete, the first CSV that any step produced is kept (as the
 job did before) and the record says status "review". Pages with no readable
@@ -181,18 +182,10 @@ def convert_pdf(pdf_path, csv_path, rejects_path=None):
     else:
         notes.append("tabula: " + why)
 
-    # ---- step 2: Tabula without the guessing step
-    why = _tabula(pdf_path, work + ".2", guess=False, timeout=timeout)
-    if not why:
-        kept = kept or ("tabula_noguess", work + ".2")
-        if complete(work + ".2"):
-            return done("tabula_noguess", work + ".2", True)
-        notes.append("tabula_noguess: short of the PDF text")
-    else:
-        notes.append("tabula_noguess: " + why)
-
-    # ---- step 3: text layer without Tabula (only if there is readable text)
+    # ---- step 2, price lists: the reader. It comes before Tabula without guessing
+    # because its rows survive cleaning (Tabula's lost the unit on a tenth of them)
     has_text = (not checked) or bool(check.get("n_good"))
+    mostly_rejected = False  # the CSV kept so far is a reader CSV with many rows missing
     if has_text and rec["doc_type"] == "PL":
         try:
             from .price_list_reader import convert_price_list
@@ -208,15 +201,32 @@ def convert_pdf(pdf_path, csv_path, rejects_path=None):
                 many = rejected > max(1, 0.05 * found)
                 lost = log.get("lost", 0)
                 if not many and not lost:
+                    rec.update(expected="", found="")  # Tabula's counts; the reader leaves out balcony areas
                     return done("reader_text", work + ".3", True)
-                kept = kept or ("reader_text", work + ".3")
+                if kept is None:
+                    kept = ("reader_text", work + ".3")
+                    mostly_rejected = many
                 if many:
                     notes.append(f"reader_text: {rejected} of {found} rows rejected ({log.get('rej_why', '')})")
                 if lost:
                     notes.append(f"reader_text: {lost} price(s) not matched to a unit")
         except Exception as exc:
             notes.append(f"reader_text: {type(exc).__name__}: {exc}"[:160])
-    elif has_text and rec["doc_type"] == "RT":
+
+    # ---- step 2 (registers) or 3 (price lists): Tabula without the guessing step
+    why = _tabula(pdf_path, work + ".2", guess=False, timeout=timeout)
+    if not why:
+        if kept is None or mostly_rejected:
+            kept = ("tabula_noguess", work + ".2")
+        if complete(work + ".2"):
+            rec.update(rows_kept="", rows_rejected="")  # the reader's counts, not this CSV's
+            return done("tabula_noguess", work + ".2", True)
+        notes.append("tabula_noguess: short of the PDF text")
+    else:
+        notes.append("tabula_noguess: " + why)
+
+    # ---- last step, registers: table finder on the text layer
+    if has_text and rec["doc_type"] == "RT":
         try:
             from .text_tables import tables_to_csv
 
