@@ -2,6 +2,8 @@ HKRE Bot Update.json
 OAuth Client ID HKRE Project.json
 .env
 *.pdf
+# ... except the sample PDFs the conversion tests read
+!tests/fixtures/*.PDF
 HKRE File Upload.json
 
 # Python cache files

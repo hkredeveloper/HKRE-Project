@@ -1,0 +1,44 @@
+# PDF -> CSV conversion check — runs the conversion tests on the sample PDFs in
+# tests/fixtures. No Google credentials, no scraping, nothing uploaded.
+#
+# Started by hand (Actions tab, Run workflow). Use it before merging a change to src/converters/: it shows that Java, Tabula
+# and PyMuPDF behave on GitHub's machine as they do locally, and the report step
+# prints the method and the time each sample takes here.
+
+name: Conversion check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Java (Tabula)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openjdk-17-jre-headless
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Conversion tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Report (method and seconds per sample on this machine)
+        run: python tests/test_conversion.py --report

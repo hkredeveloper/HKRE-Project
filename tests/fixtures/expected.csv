@@ -1,0 +1,19 @@
+file,why,text,status,method,min_rows
+74413220616004PO.PDF,ordinary price list,all good,ok,tabula,40
+42083260515009PR.PDF,ordinary price list,all good,ok,tabula,400
+04822141216003PR.PDF,ordinary price list (Tabula output hard to clean),all good,ok,tabula,250
+96855210805002PR.PDF,ordinary price list (Tabula output hard to clean),all good,ok,tabula,400
+34257140417001RT.PDF,ordinary register,all good,ok,tabula,40
+34357221202001RT.PDF,ordinary register,all good,ok,tabula,100
+22218180521001PO.PDF,Tabula crashes in the guessing step (raster bands),all good,ok,tabula_noguess,1500
+27414190815001PO.PDF,Tabula crashes in the guessing step (font),all good,ok,tabula_noguess,300
+37521250930001PR.PDF,Tabula with guessing drops a fifth of the units,all good,ok,tabula_noguess,800
+83053230705001RT.PDF,Tabula with guessing keeps 5 of 17 transactions,all good,ok,tabula_noguess,400
+34403210728002PR.PDF,Tabula cannot open the file (character map),all good,ok,reader_text,25
+33379211103001RT.PDF,Tabula cannot open the file (character map),all good,ok,text_tables,200
+16982230829001RT.PDF,register with scanned pages and one text page,some need ocr,needs_ocr,tabula_noguess,20
+53844141202001PO.PDF,scanned price list,all need ocr,failed,none,
+64638171116001RT.PDF,scanned register,all need ocr,failed,none,
+98790220729003PO.PDF,price list part scanned and part scrambled text,all need ocr,failed,none,
+58017230508006PR.PDF,price list with a scrambled text layer,all need ocr,failed,none,
+43623150131001RT.PDF,register that is one blank page,blank,failed,none,
