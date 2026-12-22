@@ -12,7 +12,8 @@ Two questions, both answered from the PDF's own text layer with PyMuPDF:
        blank       (almost) no text and no ink
   2. After conversion: does the CSV hold what the PDF holds?
      csv_complete() counts the same tokens in the CSV as check_pdf() counted
-     in the PDF text (3-decimal areas for price lists, prices for registers). A CSV well short of the PDF is treated as a failed conversion.
+     in the PDF text (3-decimal areas for price lists, prices before the
+     remarks for registers). A CSV well short of the PDF is treated as a failed conversion.
      Tuned on 1,984 ordinary PDFs with their weekly-job CSVs (March 2026
      export): 99% of price lists and 95% of registers pass.
 
@@ -40,6 +41,15 @@ AREA = re.compile(r"\d{1,3}\.\d{3}\s*\(\s*\d[\d,]{0,6}\s*\)")
 DATE = re.compile(r"(?<!\d)\d{1,2}\s?[-/]\s?\d{1,2}\s?[-/]\s?\d{4}(?!\d)")
 
 _ORDINARY = re.compile(r"[A-Za-z0-9\u3000-\u303f\u3400-\u9fff\uf900-\ufaff\uff00-\uffef%$.,()/:;\-&'\"#*+=\[\]!?@_<>~|\u2010-\u2027\u00b0-\u00b7]")
+# characters and words found on every real page of these documents; a scrambled
+# text layer made of ordinary-looking characters ("12,3*(4,-0") has none of them
+_REAL_WORDS = re.compile(
+    r"[價單单座樓的日期買賣合約訂金額層室台平元及或付款成交數量]"
+    r"|[\u4e00-\u9fff]{3}"
+    r"|\b(?:the|of|and|to|in|is|for|date|price|unit|floor|tower|block|purchaser|balcony|payment|area|phase|development|house|no)\b",
+    re.I)
+# registers: the remarks after the transaction table quote prices of their own
+_RT_REMARKS = re.compile(r"第三部[份分]|Part\s*3\s*[:：]", re.I)
 _DARK = bytes(1 if i < 200 else 0 for i in range(256))  # small render: thin strokes come out grey, not black
 
 
@@ -63,6 +73,15 @@ def count_tokens(text):
     }
 
 
+def _table_text(text, doc_type):
+    """The part of a register before its remarks (Part 3); other documents whole."""
+    if doc_type == "RT":
+        m = _RT_REMARKS.search(text)
+        if m:
+            return text[:m.start()]
+    return text
+
+
 def _readable(text):
     t = re.sub(r"\s", "", text)
     if not t:
@@ -70,7 +89,11 @@ def _readable(text):
     garbage = sum(1 for ch in t if ch == "\ufffd" or 0xE000 <= ord(ch) <= 0xF8FF)
     if garbage / len(t) > MAX_GARBAGE:
         return False
-    return len(_ORDINARY.findall(t)) / len(t) >= MIN_READABLE
+    if len(_ORDINARY.findall(t)) / len(t) < MIN_READABLE:
+        return False
+    if len(re.findall(r"[^\W\d]", t)) < MIN_CHARS:
+        return True  # figures only, no words to judge by
+    return bool(_REAL_WORDS.search(text))
 
 
 def _ink_share(page):
@@ -126,7 +149,7 @@ def check_pdf(pdf_path, doc_type=None):
         return out
 
     good_text = "\n".join(t for t, c in zip(texts, classes) if c == "good")
-    tokens = count_tokens(good_text)
+    tokens = count_tokens(_table_text(good_text, doc_type))
     if doc_type == "PL" and "good" in classes and tokens["areas"] == 0 and tokens["prices"] == 0:
         classes = ["unreadable" if c == "good" else c for c in classes]
         tokens = count_tokens("")
@@ -170,7 +193,7 @@ def csv_complete(csv_path, check, share=COMPLETE_SHARE):
     with open(csv_path, encoding="utf-8", errors="replace") as fh:
         text = fh.read()
     # a CSV writer quotes cells and doubles quotes; neither matters for the tokens
-    counts = count_tokens(text)
+    counts = count_tokens(_table_text(text, check.get("doc_type", "")))
     found = {k: counts[k] for k in keys}
     ok = all(found[k] >= share * expected[k] - COMPLETE_SLACK for k in keys)
     return ok, found, expected

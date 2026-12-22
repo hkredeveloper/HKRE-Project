@@ -206,10 +206,14 @@ def convert_pdf(pdf_path, csv_path, rejects_path=None):
             else:
                 rejected, found = log.get("rej", 0), log.get("recs", 0)
                 many = rejected > max(1, 0.05 * found)
-                if not many:
+                lost = log.get("lost", 0)
+                if not many and not lost:
                     return done("reader_text", work + ".3", True)
                 kept = kept or ("reader_text", work + ".3")
-                notes.append(f"reader_text: {rejected} of {found} rows rejected ({log.get('rej_why', '')})")
+                if many:
+                    notes.append(f"reader_text: {rejected} of {found} rows rejected ({log.get('rej_why', '')})")
+                if lost:
+                    notes.append(f"reader_text: {lost} price(s) not matched to a unit")
         except Exception as exc:
             notes.append(f"reader_text: {type(exc).__name__}: {exc}"[:160])
     elif has_text and rec["doc_type"] == "RT":

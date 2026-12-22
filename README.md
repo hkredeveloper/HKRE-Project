@@ -69,9 +69,9 @@ Each new price list (`…PO.PDF`, `…PR.PDF`) and register of transactions (`�
 
 1. **`tabula`**: Tabula as before (stream mode, table guessing on), with a time limit of 90 seconds or 2 seconds per page, at most 15 minutes. A file that converts here gets the same CSV as before.
 2. **`tabula_noguess`**: Tabula with the table-guessing step off. That step is what crashes or runs for minutes on some PDFs.
-3. **`reader_text`** (price lists): a reader that takes the words and their positions straight from the PDF (`src/converters/price_list_reader.py`). Its CSV has a different layout: one line per unit (description, area, price, unit rate), each checked arithmetically. **`text_tables`** (registers, up to 200 pages): PyMuPDF's table finder, a raw grid like Tabula's.
+3. **`reader_text`** (price lists): a reader that takes the words and their positions straight from the PDF (`src/converters/price_list_reader.py`). Its CSV has a different layout: one line per unit (description, area, price, unit rate), each checked arithmetically; a unit with a price history gets one line per price, oldest first, with the area on the first only. **`text_tables`** (registers, up to 200 pages): PyMuPDF's table finder, a raw grid like Tabula's.
 
-Two checks decide (`src/converters/page_check.py`): a page check before conversion (does each page have readable text?) and a completeness check after it (does the CSV hold the PDF's area figures, or for a register its prices?).
+Two checks decide (`src/converters/page_check.py`): a page check before conversion (does each page have readable text?) and a completeness check after it (does the CSV hold the PDF's area figures, or for a register the prices before its remarks?).
 
 - Every converted PDF gets a row in **`conversion_log.csv`**, uploaded to the run folder: status (`ok`, `needs_ocr`, `review`, `failed`), method, pages by class, figures expected and found, and a note. Anything that is not a plain `tabula` / `ok` is also written to the run log.
 - `needs_ocr` means some pages have no readable text (scans, or a scrambled text layer). There is no OCR yet: such pages are missing from the CSV, and a fully scanned PDF gets no CSV.

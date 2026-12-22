@@ -5,7 +5,8 @@ convert (src/converters/convert.py). Entry point: convert_price_list().
 
 Moved here on 2026-12-22 from the payment-terms work
 (dataprep/out/bkp2_merge_evidence_20261202/reader/pl_reader2.py), unchanged
-except that two parts tied to that project's data are not used here:
+except that a unit with a price history prints its area once, not on every row,
+and that two parts tied to that project's data are not used here:
   * the list-number correction that needed a table of known lists (PL_FIX5)
     is removed;
   * the cross-check of OCR rows against other lists and registers (PL_REG)
@@ -32,7 +33,7 @@ Row-level checks (a record failing one is rejected and logged, never written):
   ocr rows must pass P with a printed rate; text rows without any rate are kept (flag 'nocheck').
 Output CSV (no header): canonical header rows (name, address, print date + list number, revision rows) then one row per
 price: "block floor unit", "m2 (ft2)", price, "rate_m2 (rate_ft2)"; a unit with a price history gets one row per price,
-oldest first (the cleaner's TW step joins them: price = last, old_price = the one before).
+oldest first, with the area on the first of them only (the cleaner's TW step joins them: price = last, old_price = the one before).
 usage: python3 -I pl_reader.py <jobs.csv: stem,path,mode> <outdir> <workers> [dpi]
 """
 import collections, csv, gzip, json, os, re, subprocess, sys, tempfile, time
@@ -66,6 +67,11 @@ def text_page(page):
     for w in page.get_text("words"):
         r = fitz.Rect(w[:4]) * m
         W.append((r.x0, r.y0, r.x1, r.y1, w[4]))
+    def highlight(b):   # a box that only wraps a word or a few (background behind text) is not a table cell
+        ws = [w for w in W if b.x0 - 1 <= (w[0] + w[2]) / 2 <= b.x1 + 1 and b.y0 - 1 <= (w[1] + w[3]) / 2 <= b.y1 + 1]
+        if not ws: return False
+        return (abs(min(w[0] for w in ws) - b.x0) < 2 and abs(max(w[2] for w in ws) - b.x1) < 2
+                and abs(min(w[1] for w in ws) - b.y0) < 2 and abs(max(w[3] for w in ws) - b.y1) < 2)
     H, V = [], []
     for d in page.get_drawings():
         for it in d["items"]:
@@ -77,7 +83,7 @@ def text_page(page):
                 r = it[1] * m
                 if r.height < 2.5 and r.width > 5: H.append(((r.y0 + r.y1) / 2, r.x0, r.x1))
                 elif r.width < 2.5 and r.height > 5: V.append(((r.x0 + r.x1) / 2, r.y0, r.y1))
-                elif r.width > 5 and r.height > 5:
+                elif r.width > 5 and r.height > 5 and not (r.height < 30 and highlight(r)):
                     H += [(r.y0, r.x0, r.x1), (r.y1, r.x0, r.x1)]; V += [(r.x0, r.y0, r.y1), (r.x1, r.y0, r.y1)]
     return W, H, V, 1.0, None
 
@@ -250,6 +256,11 @@ def parse_page(W, H, V, s, img=None, tmpdir=None):
         r["prices"] = [t[1] for t in srt([t for t in prices if inb(t)])]
         r["rm2"] = [t[1] for t in srt([t for t in T if t[0] == "rm2" and inb(t)])]
         r["rf2"] = [t[1] for t in srt([t for t in T if t[0] == "rf2" and inb(t)])]
+        r["_n"] = [id(t) for t in prices if inb(t)]
+    # prices in the price column, at or below the first unit, that no record took: the caller must not trust the page
+    got = {n for r in recs for n in r.pop("_n")}
+    lost = [t[1] for t in prices if id(t) not in got and abs((t[2][0] + t[2][2]) / 2 - pxc) < 30 * s and t[2][3] >= recs[0]["y0"]]
+    recs[0]["lost"] = lost
     # descriptor cells
     for k, (lo, hi) in cols.items():
         cx = (lo + hi) / 2
@@ -607,13 +618,16 @@ def run_one(job, outdir, dpi):
         if bad: rej.append(r); continue
         desc = " ".join(x for x in (r["block"], r["floor"], r["unit"]) if x)
         m2, f2 = r["area"]
+        area = "%s (%d)" % (("%.3f" % m2), f2)
         for i, p in enumerate(r["prices"]):
             if not r["price_ok"][i]: continue
             rm = r["rm2"][i] if i < len(r["rm2"]) else ""; rf = r["rf2"][i] if i < len(r["rf2"]) else ""
             rate = ("{:,}".format(rm) + (" ({:,})".format(rf) if rf != "" else "")) if rm != "" else ""
-            rows.append([desc, "%s (%d)" % (("%.3f" % m2), f2), "{:,}".format(p), rate])
+            rows.append([desc, area, "{:,}".format(p), rate])
+            area = ""   # printed once per unit: the cleaner takes a second area under the same unit for another flat and blanks both
         log["written"] += 1
     log["recs"] = len(recs_all); log["rej"] = len(rej)
+    log["lost"] = sum(len(r.get("lost", [])) for r in recs_all)   # prices on the page that no unit row took
     lf = ([x[1] for x in hd["rev"] if x[0] and x[1]] or [hd["print"][1] if hd["print"] else ""])[-1]
     log["lno_final"] = lf; log["lno_vs_footer"] = "" if not log["foot_lno"] else ("ok" if lf == log["foot_lno"] else "MISMATCH")
     log["print"] = "%s|%s" % hd["print"] if hd["print"] else ""; log["rev_last"] = "%s|%s" % hd["rev"][-1][:2] if hd["rev"] else ""

@@ -24,6 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from src.converters import convert, page_check  # noqa: E402
+from src.converters.price_list_reader import convert_price_list  # noqa: E402
 
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
 HAVE_JAVA = shutil.which("java") is not None
@@ -77,6 +78,19 @@ class TokenTests(unittest.TestCase):
             self.assertFalse(ok)
             self.assertEqual((found, expected), ({"areas": 80}, {"areas": 120}))
 
+    def test_scrambled_text_is_not_readable(self):
+        # text layers of 58017...PR: ordinary characters, no real word
+        scrambled = "1L*6-*(:-*(h(((((i(0.(,/M,360*(3K6/@*-(0.(N2,3*-(.5(2*-,M*/0,6L(N2.N*20,*- " * 10
+        self.assertFalse(page_check._readable(scrambled))
+        self.assertTrue(page_check._readable("Description of Residential Property 物業的描述 " * 3))
+        self.assertTrue(page_check._readable("天鑽匯 Diamond Sky Mansion 8 B " * 5))
+        self.assertTrue(page_check._readable("5,123,000 50.203 (540) " * 5))
+
+    def test_register_remarks_are_not_counted(self):
+        text = "1-2-2024 $88,656,000\n第三部份：備註 Part 3: Remarks\n$2,500,000 $3,000,000"
+        self.assertEqual(page_check.count_tokens(page_check._table_text(text, "RT"))["prices"], 1)
+        self.assertEqual(page_check.count_tokens(page_check._table_text(text, "PL"))["prices"], 3)
+
     def test_timeout_grows_with_pages(self):
         self.assertEqual(convert.tabula_timeout(10), 90)
         self.assertEqual(convert.tabula_timeout(200), 400)
@@ -89,6 +103,22 @@ class PageCheckTests(unittest.TestCase):
             with self.subTest(file=row["file"]):
                 check = page_check.check_pdf(os.path.join(FIXTURES, row["file"]))
                 self.assertEqual(text_summary(check), row["text"])
+
+
+class ReaderTests(unittest.TestCase):
+    def test_price_history_prints_the_area_once(self):
+        # both read without Tabula
+        for name in ("34403210728002PR.PDF", "37521250930001PR.PDF"):
+            with self.subTest(file=name), tempfile.TemporaryDirectory() as d:
+                out = os.path.join(d, "x.csv")
+                log = convert_price_list(os.path.join(FIXTURES, name), out)
+                self.assertEqual((log["err"], log["lost"], log["rej"]), ("", 0, 0))
+                with open(out, encoding="utf-8") as fh:
+                    units = [r for r in csv.reader(fh) if len(r) == 4]
+                self.assertGreaterEqual(len(units), log["written"])
+                areas = [r[0] for r in units if r[1]]
+                self.assertEqual(len(areas), log["written"])
+                self.assertEqual(len(areas), len(set(areas)))
 
 
 @unittest.skipUnless(HAVE_JAVA, "java is not installed, so Tabula cannot run")
