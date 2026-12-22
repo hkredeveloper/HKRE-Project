@@ -15,6 +15,10 @@ from config import (
 from src.scraping import build_lookup_index
 from src.scraping.diagnostics import configure_scraper_logging
 from src.scraping.srpe_api import main_api, list_dev_ids
+from src.scraping.file_download import (
+    conversion_summary,
+    write_conversion_log,
+)
 from src.scraping.sales_arrangements import (
     SalesArrangementCollector,
     sa_collection_enabled,
@@ -119,4 +123,20 @@ if __name__ == "__main__":
             f"{sa_collector.converted} converted to CSV, "
             f"{sa_collector.convert_failed} conversions failed\n",
         )
+    # Conversion log: one row per PO / PR / RT PDF converted in this run
+    # (method used, page classes, what the CSV holds against the PDF).
+    # A failure here must not fail the run.
+    try:
+        from src.google_services import upload_file_to_gdrive
+
+        log_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "conversion_log.csv"
+        )
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        if write_conversion_log(log_path):
+            upload_file_to_gdrive(log_path, "conversion_log.csv", drive_service, folder_id)
+        update_log(docs, f"PDF to CSV conversions: {conversion_summary()}\n")
+    except Exception as exc:
+        update_log(docs, f"Could not save the conversion log: {exc}\n")
+
     update_log(docs, "finished non-t18m and automation")

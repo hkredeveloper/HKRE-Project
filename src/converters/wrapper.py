@@ -123,7 +123,7 @@ def read_pdf(input_path,
         return pd.read_csv(io.BytesIO(output), **pandas_options)
 
 
-def convert_into(input_path, output_path, output_format='csv', java_options=None, **kwargs):
+def convert_into(input_path, output_path, output_format='csv', java_options=None, timeout=None, **kwargs):
     '''Convert tables from PDF into a file.
 
     Args:
@@ -135,6 +135,9 @@ def convert_into(input_path, output_path, output_format='csv', java_options=None
             Output format of this function (csv, json or tsv). Default: csv
         java_options (list, optional):
             Set java options like `-Xmx256m`.
+        timeout (float, optional):
+            Seconds after which tabula-java is stopped and
+            `subprocess.TimeoutExpired` is raised. Default: no limit.
         kwargs (dict):
             Dictionary of option for tabula-java. Details are shown in `build_options()`
 
@@ -159,10 +162,15 @@ def convert_into(input_path, output_path, output_format='csv', java_options=None
     args = ["java"] + java_options + ["-jar", JAR_PATH] + options + [path]
 
     try:
-        subprocess.check_output(args)
+        # stderr is captured so that a failure can be reported with its reason
+        subprocess.check_output(args, timeout=timeout, stderr=subprocess.PIPE)
 
     except FileNotFoundError as e:
         _log.error("Tabula-java convert_into: Java not found: %s — %s", e, JAVA_NOT_FOUND_ERROR)
+        raise
+
+    except subprocess.TimeoutExpired:
+        _log.error("Tabula-java convert_into timed out after %ss: %s", timeout, input_path)
         raise
 
     except subprocess.CalledProcessError as e:

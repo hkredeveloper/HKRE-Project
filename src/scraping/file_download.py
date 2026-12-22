@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 import requests
 
-from src.converters.wrapper import convert_into
+from src.converters import convert as pdf_convert
 from src.google_services import (
     update_log,
     upload_file_to_gdrive,
@@ -95,6 +95,34 @@ def upload_pdf_with_retry(file_path, filename, drive_service, parent_folder_id, 
     return False
 
 
+# One record per converted PDF (see src/converters/convert.py LOG_FIELDS).
+# main.py writes them to conversion_log.csv at the end of the run.
+CONVERSION_LOG = []
+
+
+def write_conversion_log(csv_path):
+    """Write the records collected so far to csv_path. Returns the number of records."""
+    import csv
+
+    with open(csv_path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=pdf_convert.LOG_FIELDS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(CONVERSION_LOG)
+    return len(CONVERSION_LOG)
+
+
+def conversion_summary():
+    """One line for the run log, e.g. 'ok 31, needs_ocr 1, failed 1; by method: tabula 29, ...'."""
+    from collections import Counter
+
+    if not CONVERSION_LOG:
+        return "no PDFs converted"
+    st = Counter(r["status"] for r in CONVERSION_LOG)
+    me = Counter(r["method"] for r in CONVERSION_LOG)
+    return (", ".join(f"{k} {v}" for k, v in st.most_common())
+            + "; by method: " + ", ".join(f"{k} {v}" for k, v in me.most_common()))
+
+
 def convert_and_upload_csv(
     file_path,
     filename,
@@ -102,10 +130,15 @@ def convert_and_upload_csv(
     drive_service,
     prices_folder_id,
     trans_folder_id,
+    docs=None,
 ):
     """
     Convert PDF to CSV and upload to appropriate Google Drive folder.
-    
+
+    The conversion tries Tabula first and falls back to other readers when
+    Tabula fails or its CSV is short of the PDF (src/converters/convert.py).
+    Anything other than a clean conversion is written to the run log.
+
     Returns:
         True if conversion and upload successful, False otherwise
     """
@@ -118,13 +151,19 @@ def convert_and_upload_csv(
 
     csv_temp_path = os.path.join(dir, os.path.splitext(filename_basename)[0] + ".csv")
 
-    # Convert PDF to CSV
-    try:
-        convert_into(file_path, csv_temp_path, pages='all', stream=True)
-        if not os.path.exists(csv_temp_path):
-            return False
-    except Exception as e:
-        _log.error("CSV conversion failed for %s: %s", filename_basename, e)
+    # Convert PDF to CSV (never raises)
+    record = pdf_convert.convert_pdf(file_path, csv_temp_path)
+    CONVERSION_LOG.append(record)
+    if record["status"] != pdf_convert.OK or record["method"] != "tabula":
+        line = (f"CSV conversion of {filename_basename}: {record['status']}"
+                f" ({record['method']}) {record['note']}")
+        _log.warning(line)
+        if docs is not None:
+            try:
+                update_log(docs, line + "\n")
+            except Exception as e:
+                _log.warning("Could not write conversion note to the run log: %s", e)
+    if record["status"] == pdf_convert.FAILED or not os.path.exists(csv_temp_path):
         return False
 
     # Determine which folder to upload CSV to based on file type
@@ -143,19 +182,19 @@ def convert_and_upload_csv(
             drive_service,
             gdrive_folder_id
         )
-
-        # Delete the temporary CSV file after upload
-        try:
-            if os.path.exists(csv_temp_path):
-                os.remove(csv_temp_path)
-        except Exception as e:
-            _log.warning("Could not remove temp CSV %s: %s", csv_temp_path, e)
-
         return True
 
     except Exception as e:
         _log.error("Failed to upload CSV for %s: %s", filename_basename, e)
         return False
+
+    finally:
+        # Delete the temporary CSV file, uploaded or not
+        try:
+            if os.path.exists(csv_temp_path):
+                os.remove(csv_temp_path)
+        except Exception as e:
+            _log.warning("Could not remove temp CSV %s: %s", csv_temp_path, e)
 
 
 def process_single_pdf_http(
@@ -201,7 +240,7 @@ def process_single_pdf_http(
 
     upload_pdf_with_retry(file_path, filename, drive_service, parent_folder_id)
     convert_and_upload_csv(
-        file_path, filename, dir, drive_service, prices_folder_id, trans_folder_id
+        file_path, filename, dir, drive_service, prices_folder_id, trans_folder_id, docs=docs
     )
 
     try:

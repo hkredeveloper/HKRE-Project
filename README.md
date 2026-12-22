@@ -63,6 +63,21 @@ HKRE App/
 
 Java is required separately for Tabula-based PDF conversion.
 
+## PDF to CSV conversion (price lists and registers)
+
+Each new price list (`…PO.PDF`, `…PR.PDF`) and register of transactions (`…RT.PDF`) is converted to a CSV in `Prices` / `Transactions` by `src/converters/convert.py`. It tries the steps below in order and stops at the first whose CSV holds what the PDF's text holds:
+
+1. **`tabula`**: Tabula as before (stream mode, table guessing on), with a time limit of 90 seconds or 2 seconds per page, at most 15 minutes. A file that converts here gets the same CSV as before.
+2. **`tabula_noguess`**: Tabula with the table-guessing step off. That step is what crashes or runs for minutes on some PDFs.
+3. **`reader_text`** (price lists): a reader that takes the words and their positions straight from the PDF (`src/converters/price_list_reader.py`). Its CSV has a different layout: one line per unit (description, area, price, unit rate), each checked arithmetically. **`text_tables`** (registers, up to 200 pages): PyMuPDF's table finder, a raw grid like Tabula's.
+
+Two checks decide (`src/converters/page_check.py`): a page check before conversion (does each page have readable text?) and a completeness check after it (does the CSV hold the PDF's area figures, or for a register its prices?).
+
+- Every converted PDF gets a row in **`conversion_log.csv`**, uploaded to the run folder: status (`ok`, `needs_ocr`, `review`, `failed`), method, pages by class, figures expected and found, and a note. Anything that is not a plain `tabula` / `ok` is also written to the run log.
+- `needs_ocr` means some pages have no readable text (scans, or a scrambled text layer). There is no OCR yet: such pages are missing from the CSV, and a fully scanned PDF gets no CSV.
+- `HKRE_CONVERT_FALLBACK=0` restores the old behaviour (Tabula once, no limit, no checks). `HKRE_TABULA_TIMEOUT`, `HKRE_TABULA_TIMEOUT_PER_PAGE` and `HKRE_TABULA_TIMEOUT_MAX` set the time limit.
+- Tests: `python -m unittest discover -s tests -v` converts the sample PDFs in `tests/fixtures/` (public SRPE documents, mostly ones that used to fail). `python tests/test_conversion.py --report` prints what each sample does on the current machine. The **Conversion check** workflow runs both on GitHub, by hand, with no credentials.
+
 ## Sales Arrangements
 
 The weekly run also collects SRPE **Sales Arrangement** PDFs (`src/scraping/sales_arrangements.py`).
