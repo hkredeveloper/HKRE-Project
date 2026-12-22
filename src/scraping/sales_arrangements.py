@@ -27,7 +27,7 @@ from pathlib import Path
 
 import requests
 
-from src.google_services import get_or_create_drive_folder, update_log
+from src.google_services import get_or_create_drive_folder, update_log, upload_file_to_gdrive
 from src.scraping.diagnostics import get_logger
 from src.scraping.file_download import upload_pdf_with_retry
 
@@ -138,8 +138,11 @@ class SalesArrangementCollector:
         self.version = "non-t18m"
         self._parent_folder_id = None
         self._sa_root_folder_id = None
+        self._sa_csv_folder_id = None
         self._dev_folder_ids = {}
 
+        self.converted = 0
+        self.convert_failed = 0
         self.downloaded = 0
         self.failed = 0
         self.cap_reached = False
@@ -195,6 +198,7 @@ class SalesArrangementCollector:
         if parent_folder_id != self._parent_folder_id:
             self._parent_folder_id = parent_folder_id
             self._sa_root_folder_id = None
+            self._sa_csv_folder_id = None
             self._dev_folder_ids = {}
 
     def _dev_folder(self, dev_name: str, dev_id: str) -> str:
@@ -208,6 +212,38 @@ class SalesArrangementCollector:
         fid = get_or_create_drive_folder(label, self._sa_root_folder_id, self.drive_service)
         self._dev_folder_ids[label] = fid
         return fid
+
+    def _convert_and_upload_csv(self, pdf_path, fname, dev_id):
+        """
+        Parse the SA PDF into <code>.csv and upload it to
+        <run folder>/Sales Arrangements CSV/. Never raises: a conversion
+        problem must not stop the PDF collection.
+        """
+        if os.getenv("HKRE_SA_CONVERT", "1").strip() in ("0", "false", "no"):
+            return False
+        csv_path = Path(pdf_path).with_suffix(".csv")
+        try:
+            from src.converters.sales_arrangement_parser import convert_pdf_to_csv
+
+            convert_pdf_to_csv(str(pdf_path), str(csv_path), dev_id=dev_id)
+            if self._sa_csv_folder_id is None:
+                self._sa_csv_folder_id = get_or_create_drive_folder(
+                    "Sales Arrangements CSV", self._parent_folder_id, self.drive_service
+                )
+            upload_file_to_gdrive(str(csv_path), csv_path.name, self.drive_service, self._sa_csv_folder_id)
+            self.converted += 1
+            return True
+        except Exception as exc:
+            self.convert_failed += 1
+            _log.warning("SA CSV conversion failed for %s: %s", fname, exc)
+            update_log(self.docs, f"SA CSV conversion failed for {fname}: {exc}\n")
+            return False
+        finally:
+            try:
+                if csv_path.exists():
+                    csv_path.unlink()
+            except OSError:
+                pass
 
     # ------------------------------------------------------------------
     # Per development
@@ -294,6 +330,7 @@ class SalesArrangementCollector:
             update_log(self.docs, f"SA upload failed for {fname}. Will retry next run.\n")
             return None
         drive_id = drive_id if isinstance(drive_id, str) else ""
+        self._convert_and_upload_csv(path, fname, dev_id)
 
         if not self.keep_local:
             try:

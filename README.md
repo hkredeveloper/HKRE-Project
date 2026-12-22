@@ -70,6 +70,7 @@ The weekly run also collects SRPE **Sales Arrangement** PDFs (`src/scraping/sale
 - Tracked in the **`sales arrangements`** tab of the devm spreadsheet: a long table, one row per SA file (dev_id, version, development name, phase, sa_file_id, file name, date of printing, submission time, size, Drive link, collected date). The tab is created automatically on first use.
 - A file is new when its SRPE `sa_file_id` is not yet in that tab. This is separate from the devm SB/RT/PO comparison, which is unchanged.
 - New files are uploaded to Drive under `<run folder>/Sales Arrangements/<development> [devId]/`.
+- Each new PDF is also parsed into `<code>SA.csv` and uploaded to `<run folder>/Sales Arrangements CSV/` (next to `Prices` and `Transactions`): one row per unit offered, with the SA number, sale dates, sale method and date of issue repeated; a notice with no units gets a single row. SA files are forms, so they are read with PyMuPDF (`src/converters/sales_arrangement_parser.py`), not Tabula. No OCR is done in the weekly job, so a scanned PDF yields a mostly empty CSV. A conversion failure is logged and never stops the collection. `HKRE_SA_CONVERT=0` turns conversion off.
 - `HKRE_COLLECT_SALES_ARRANGEMENTS=0` turns it off; `HKRE_SA_MAX_FILES_PER_RUN` caps downloads per run (default 500, `0` = no cap).
 
 **One-off backfill (run locally, not in GitHub Actions):**

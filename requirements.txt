@@ -16,3 +16,6 @@ requests>=2.31.0
 
 # Environment Variables
 python-dotenv>=1.0.0
+
+# Sales arrangement PDF text extraction (forms, not tables, so not Tabula)
+PyMuPDF>=1.24.0

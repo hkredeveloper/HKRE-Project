@@ -115,6 +115,8 @@ if __name__ == "__main__":
         update_log(
             docs,
             f"Sales arrangements: {sa_collector.downloaded} collected, "
-            f"{sa_collector.failed} failed this run\n",
+            f"{sa_collector.failed} failed this run; "
+            f"{sa_collector.converted} converted to CSV, "
+            f"{sa_collector.convert_failed} conversions failed\n",
         )
     update_log(docs, "finished non-t18m and automation")
