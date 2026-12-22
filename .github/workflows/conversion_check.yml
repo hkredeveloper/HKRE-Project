@@ -9,6 +9,10 @@ name: Conversion check
 
 on:
   workflow_dispatch:
+  # A manual run needs this file on the default branch, so pushes to the
+  # development branch start it too.
+  push:
+    branches: [sa-conversion-scripts]
 
 permissions:
   contents: read
@@ -16,7 +20,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repo
@@ -40,5 +44,21 @@ jobs:
       - name: Conversion tests
         run: python -m unittest discover -s tests -v
 
+      # The two reports are also shown as notices on the run page.
       - name: Report (method and seconds per sample on this machine)
-        run: python tests/test_conversion.py --report
+        if: always()
+        shell: bash
+        run: |
+          python tests/test_conversion.py --report 2>/dev/null | tee report.txt
+          split -l 9 report.txt part_
+          for f in part_*; do echo "::notice title=samples::$(sed 's/%/%25/g' "$f" | awk '{printf "%s%%0A", $0}')"; done
+          rm part_*
+
+      - name: Compare with CSVs the weekly job made earlier
+        if: always()
+        shell: bash
+        run: |
+          python tests/compare_previous.py 2>/dev/null | tee compare.txt
+          split -l 10 compare.txt part_
+          for f in part_*; do echo "::notice title=compare::$(sed 's/%/%25/g' "$f" | awk '{printf "%s%%0A", $0}')"; done
+          rm part_*
