@@ -89,6 +89,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y openjdk-17-jre-headless unzip tesseract-ocr tesseract-ocr-chi-tra
 
+      # Register OCR checks every value with tesseract's older recogniser as well. The packaged data has only
+      # the newer one; the full English file comes from the tesseract-ocr project, pinned by tag and checksum.
+      - name: Tesseract data with the older recogniser (OCR for registers)
+        run: |
+          mkdir -p "$RUNNER_TEMP/tessdata_legacy"
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/tessdata_legacy/eng.traineddata" \
+            https://github.com/tesseract-ocr/tessdata/raw/4.1.0/eng.traineddata
+          echo "daa0c97d651c19fba3b25e81317cd697e9908c8208090c94c3905381c23fc047  $RUNNER_TEMP/tessdata_legacy/eng.traineddata" | sha256sum -c -
+          echo "HKRE_TESSDATA_LEGACY=$RUNNER_TEMP/tessdata_legacy" >> "$GITHUB_ENV"
+
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip

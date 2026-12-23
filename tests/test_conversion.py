@@ -31,6 +31,12 @@ HAVE_JAVA = shutil.which("java") is not None
 HAVE_TESSERACT = shutil.which("tesseract") is not None
 
 
+def have_legacy():
+    """Register OCR needs tesseract's older recogniser as well (HKRE_TESSDATA_LEGACY)."""
+    from src.converters import register_reader
+    return HAVE_TESSERACT and register_reader.legacy_available()
+
+
 def expected_rows():
     with open(os.path.join(FIXTURES, "expected.csv"), encoding="utf-8") as fh:
         return list(csv.DictReader(fh))
@@ -154,7 +160,9 @@ class LadderTests(unittest.TestCase):
     def test_samples(self):
         with tempfile.TemporaryDirectory() as d:
             for row in expected_rows():
-                if row["method"] in ("reader_ocr", "register_ocr") and not HAVE_TESSERACT:
+                if row["method"] == "reader_ocr" and not HAVE_TESSERACT:
+                    continue
+                if row["method"] == "register_ocr" and not have_legacy():
                     continue
                 with self.subTest(file=row["file"], why=row["why"]):
                     out = os.path.join(d, os.path.splitext(row["file"])[0] + ".csv")
