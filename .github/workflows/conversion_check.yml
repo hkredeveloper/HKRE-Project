@@ -12,7 +12,7 @@ on:
   # A manual run needs this file on the default branch, so pushes to the
   # development branch start it too.
   push:
-    branches: [sa-conversion-scripts, ocr-price-lists]
+    branches: [sa-conversion-scripts, ocr-price-lists, ocr-registers]
 
 permissions:
   contents: read

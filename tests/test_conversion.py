@@ -154,7 +154,7 @@ class LadderTests(unittest.TestCase):
     def test_samples(self):
         with tempfile.TemporaryDirectory() as d:
             for row in expected_rows():
-                if row["method"] == "reader_ocr" and not HAVE_TESSERACT:
+                if row["method"] in ("reader_ocr", "register_ocr") and not HAVE_TESSERACT:
                     continue
                 with self.subTest(file=row["file"], why=row["why"]):
                     out = os.path.join(d, os.path.splitext(row["file"])[0] + ".csv")

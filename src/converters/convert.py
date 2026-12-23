@@ -23,7 +23,13 @@ text are counted. For a price list they are then read by OCR:
                      tesseract and the rest from the text layer. An OCR row is
                      written only when two independent reads of its floor and
                      unit agree; the others go to the rejects.
-Registers and price lists that OCR could not read are reported as "needs_ocr".
+  register_ocr       Registers with no readable page at all: the ruled table
+                     is read by tesseract (register_reader). A row is written
+                     only when the reads of its dates, price, block, floor and
+                     unit agree; columns (F), (G), (H) are left empty. The file
+                     is never "ok": "review" when every row was written,
+                     "needs_ocr" when some were left out.
+Files that OCR could not read in full are reported as "needs_ocr".
 
 Nothing here talks to Google. convert_pdf() returns a record (dict) for the
 conversion log; see LOG_FIELDS.
@@ -197,8 +203,10 @@ def convert_pdf(pdf_path, csv_path, rejects_path=None):
         with what the earlier steps produced (have_csv says whether they
         produced anything). Runs at most once per file.
         """
-        if ocr_tried or not needs_ocr or rec["doc_type"] != "PL":
+        if ocr_tried or not needs_ocr or rec["doc_type"] not in ("PL", "RT"):
             return None
+        if rec["doc_type"] == "RT" and (have_csv or check.get("n_good")):
+            return None  # only registers with no readable page: OCR rows are not mixed into another step's grid
         ocr_tried.append(True)
         if not ocr_enabled():
             return None
@@ -213,6 +221,8 @@ def convert_pdf(pdf_path, csv_path, rejects_path=None):
         if left <= 0:
             notes.append("OCR not run: this run's OCR time is used up")
             return None
+        if rec["doc_type"] == "RT":
+            return register_ocr(left)
         t_ocr = time.time()
         try:
             from .price_list_reader import convert_price_list
@@ -258,6 +268,34 @@ def convert_pdf(pdf_path, csv_path, rejects_path=None):
         if why:
             return finish(REVIEW, "reader_ocr", "; ".join(why))
         return finish(OK, "reader_ocr")
+
+    def register_ocr(left):
+        """A register with no readable page, read by OCR (register_reader). -> finished record or None."""
+        t_ocr = time.time()
+        try:
+            from .register_reader import ocr_register
+
+            log = ocr_register(pdf_path, work + ".4", check["needs_ocr"], deadline=t_ocr + left)
+        except Exception as exc:
+            notes.append(f"register_ocr: {type(exc).__name__}: {exc}"[:160])
+            return None
+        finally:
+            _OCR_SPENT[0] += time.time() - t_ocr
+        rec.update(ocr_pages=log.get("ocr_pages", 0), rows_rejected=log.get("rejected", 0))
+        if log.get("err"):
+            notes.append("register_ocr: " + log["err"][:120])
+            return None
+        if not log.get("rows") or not os.path.exists(work + ".4"):
+            notes.append("register_ocr: " + ("no table of transactions found" if not log.get("tables") else
+                                              f"no row could be confirmed ({log.get('rejected', 0)} rejected)"))
+            return None
+        rec.update(rows_kept=log["rows"], expected="", found="")
+        shutil.move(work + ".4", csv_path)
+        notes.append(f"register_ocr: {rec['ocr_pages']} page(s) read by OCR; {log['rows']} row(s) written, "
+                     f"{log['rejected']} left out because two reads did not agree; "
+                     "columns (F), (G), (H) are left empty")
+        # never "ok": rows may be missing and the text columns are empty
+        return finish(NEEDS_OCR if log.get("skipped") or log.get("rejected") else REVIEW, "register_ocr")
 
     def done(method, path, complete_ok, extra=None):
         by_ocr = try_ocr(True)
