@@ -18,13 +18,22 @@ what the PDF's text holds (page_check.csv_complete):
 
 If no step is complete, the first CSV that any step produced is kept (as the
 job did before) and the record says status "review". Pages with no readable
-text are counted and reported as "needs_ocr"; OCR itself is a later stage.
+text are counted. For a price list they are then read by OCR:
+  reader_ocr         The price list reader with the textless pages read by
+                     tesseract and the rest from the text layer. An OCR row is
+                     written only when two independent reads of its floor and
+                     unit agree; the others go to the rejects.
+Registers and price lists that OCR could not read are reported as "needs_ocr".
 
 Nothing here talks to Google. convert_pdf() returns a record (dict) for the
 conversion log; see LOG_FIELDS.
 
 Switches (environment):
   HKRE_CONVERT_FALLBACK=0   old behaviour: step 1 only, no time limit, no checks
+  HKRE_OCR=0                no OCR
+  HKRE_OCR_MAX_PAGES=N      most pages OCR'd in one file (default 80)
+  HKRE_OCR_PAGE_TIMEOUT=N   seconds per tesseract call (default 120)
+  HKRE_OCR_BUDGET_MIN=N     minutes of OCR per run (default 45)
   HKRE_TABULA_TIMEOUT=N            seconds per Tabula attempt (default 90) ...
   HKRE_TABULA_TIMEOUT_PER_PAGE=N   ... or this many seconds per page if larger (default 2) ...
   HKRE_TABULA_TIMEOUT_MAX=N        ... but never more than this (default 900)
@@ -40,7 +49,7 @@ from .wrapper import convert_into
 LOG_FIELDS = [
     "file", "doc_type", "status", "method", "pages", "n_good", "n_scanned",
     "n_unreadable", "n_blank", "expected", "found", "rows_kept",
-    "rows_rejected", "seconds", "note",
+    "rows_rejected", "ocr_pages", "seconds", "note",
 ]
 
 # status values
@@ -52,6 +61,25 @@ FAILED = "failed"          # no CSV
 
 def fallback_enabled():
     return os.getenv("HKRE_CONVERT_FALLBACK", "1").strip().lower() not in ("0", "false", "no")
+
+
+def _env_num(name, default):
+    try:
+        return float(os.getenv(name, default))
+    except ValueError:
+        return float(default)
+
+
+_OCR_SPENT = [0.0]  # seconds of OCR used so far in this run (one process = one weekly run)
+
+
+def ocr_enabled():
+    return os.getenv("HKRE_OCR", "1").strip().lower() not in ("0", "false", "no")
+
+
+def ocr_budget_left():
+    """Seconds of OCR still allowed in this run (HKRE_OCR_BUDGET_MIN, default 45 minutes)."""
+    return _env_num("HKRE_OCR_BUDGET_MIN", "45") * 60 - _OCR_SPENT[0]
 
 
 def tabula_timeout(pages=0):
@@ -116,13 +144,14 @@ def convert_pdf(pdf_path, csv_path, rejects_path=None):
     notes = []
     work = csv_path + ".work"
     kept = None  # (method, path) of the first CSV any step produced
+    ocr_tried, ocr_settled = [], []  # OCR was attempted / found nothing to read on the textless pages
 
     def finish(status, method, note_extra=None):
         if note_extra:
             notes.append(note_extra)
         rec.update(status=status, method=method, seconds=round(time.time() - t0, 1),
                    note="; ".join(notes))
-        for suffix in (".1", ".2", ".3"):
+        for suffix in (".1", ".2", ".3", ".4"):
             if os.path.exists(work + suffix):
                 os.remove(work + suffix)
         return rec
@@ -160,8 +189,83 @@ def convert_pdf(pdf_path, csv_path, rejects_path=None):
         rec.update(expected=_fmt(expected), found=_fmt(found))
         return ok
 
+    def try_ocr(have_csv):
+        """
+        Price lists with pages that have no readable text: read those pages by
+        OCR and the others from the text layer, into one reader CSV. Returns
+        the finished record when that CSV is to be used, or None to carry on
+        with what the earlier steps produced (have_csv says whether they
+        produced anything). Runs at most once per file.
+        """
+        if ocr_tried or not needs_ocr or rec["doc_type"] != "PL":
+            return None
+        ocr_tried.append(True)
+        if not ocr_enabled():
+            return None
+        if not shutil.which("tesseract"):
+            notes.append("OCR not run: tesseract is not installed")
+            return None
+        limit = int(_env_num("HKRE_OCR_MAX_PAGES", "80"))
+        if needs_ocr > limit:
+            notes.append(f"OCR not run: {needs_ocr} pages is over the limit of {limit}")
+            return None
+        left = ocr_budget_left()
+        if left <= 0:
+            notes.append("OCR not run: this run's OCR time is used up")
+            return None
+        t_ocr = time.time()
+        try:
+            from .price_list_reader import convert_price_list
+
+            log = convert_price_list(pdf_path, work + ".4", mode="text", rejects_path=rejects_path,
+                                     ocr_pages=check["needs_ocr"], deadline=t_ocr + left)
+        except Exception as exc:
+            notes.append(f"reader_ocr: {type(exc).__name__}: {exc}"[:160])
+            return None
+        finally:
+            _OCR_SPENT[0] += time.time() - t_ocr
+        rec.update(ocr_pages=log.get("ocr_pages", 0))
+        unread = log.get("ocr_skipped", 0) + log.get("ocr_timeouts", 0)
+        if log.get("err"):
+            notes.append("reader_ocr: " + log["err"][:120])
+            return None
+        if unread:
+            notes.append(f"reader_ocr: {unread} page(s) not read within the time limits")
+        if not log.get("ocr_recs") and not log.get("ocr_area_tokens") and not unread and have_csv:
+            # the pages without text hold no unit table (a scanned cover or notes page)
+            notes.append("reader_ocr: no unit table on the page(s) without text")
+            ocr_settled.append(True)
+            return None
+        if not log.get("written") or not os.path.exists(work + ".4"):
+            notes.append("reader_ocr: no unit rows could be confirmed"
+                         + (f" ({log.get('rej', 0)} rejected: {log.get('rej_why', '')})" if log.get("rej") else ""))
+            return None
+        rejected, found = log.get("rej", 0), log.get("recs", 0)
+        rec.update(rows_kept=log.get("written", 0), rows_rejected=rejected, expected="", found="")
+        if os.path.exists(csv_path):
+            os.remove(csv_path)
+        shutil.move(work + ".4", csv_path)
+        notes.append(f"reader_ocr: {rec['ocr_pages']} page(s) read by OCR")
+        if unread:
+            return finish(NEEDS_OCR, "reader_ocr")
+        why = []
+        if rejected > max(1, 0.05 * found):
+            why.append(f"{rejected} of {found} rows rejected ({log.get('rej_why', '')})")
+        if log.get("lost", 0):
+            why.append(f"{log['lost']} price(s) not matched to a unit")
+        if log.get("lno_confirmed") is False:
+            why.append("current price list number not confirmed (page footers and the revision dated as the file), left blank")
+        if why:
+            return finish(REVIEW, "reader_ocr", "; ".join(why))
+        return finish(OK, "reader_ocr")
+
     def done(method, path, complete_ok, extra=None):
+        by_ocr = try_ocr(True)
+        if by_ocr:
+            return by_ocr
         shutil.move(path, csv_path)
+        if ocr_settled and complete_ok:
+            return finish(OK, method, extra)
         if not complete_ok:
             return finish(REVIEW, method, extra or "CSV is short of the PDF text")
         return finish(NEEDS_OCR if needs_ocr else OK, method, extra)
@@ -170,6 +274,9 @@ def convert_pdf(pdf_path, csv_path, rejects_path=None):
 
     # no page has readable text: Tabula has nothing to read
     if checked and check.get("pages") and not check.get("n_good"):
+        by_ocr = try_ocr(False)
+        if by_ocr:
+            return by_ocr
         return finish(FAILED, "none", "needs OCR" if needs_ocr else "no text and no ink")
 
     # ---- step 1: Tabula as always
@@ -248,4 +355,7 @@ def convert_pdf(pdf_path, csv_path, rejects_path=None):
         if checked:
             complete(path)  # record found / expected of the CSV that is kept
         return done(method, path, False)
+    by_ocr = try_ocr(False)
+    if by_ocr:
+        return by_ocr
     return finish(FAILED, "none", "needs OCR" if needs_ocr and not check.get("n_good") else None)

@@ -28,6 +28,7 @@ from src.converters.price_list_reader import convert_price_list  # noqa: E402
 
 FIXTURES = os.path.join(ROOT, "tests", "fixtures")
 HAVE_JAVA = shutil.which("java") is not None
+HAVE_TESSERACT = shutil.which("tesseract") is not None
 
 
 def expected_rows():
@@ -121,11 +122,40 @@ class ReaderTests(unittest.TestCase):
                 self.assertEqual(len(areas), len(set(areas)))
 
 
+class OcrRowTests(unittest.TestCase):
+    """An OCR row is kept only when two reads of its floor, unit and tower agree."""
+
+    @staticmethod
+    def rec(y, floor, floor1, unit, unit1, block="Tower 55", block1="5 JAB Tower 2"):
+        return {"src": "ocr", "page": 1, "yc": y, "ax0": 800, "prices": [1], "floor": floor,
+                "floor_ocr1": floor1, "unit": unit, "unit_ocr1": unit1, "block": block, "block_ocr1": block1}
+
+    def test_two_reads(self):
+        from src.converters.price_list_reader import self_verify
+
+        recs = [
+            self.rec(100, "20", "20", "AQ", "AQ"),      # both reads agree; Q stands for 9 in a letter+digit list
+            self.rec(200, "21", "91", "A2", "A2"),      # floor reads differ, but it sits between 20 and 22
+            self.rec(300, "22", "22", "A3", "A8"),      # unit reads differ
+            self.rec(400, "23", "23", "B1", ""),        # the page read of the unit is empty
+            self.rec(500, "3", "25", "B2", "B2"),       # floor reads differ and it does not fit its neighbours
+            self.rec(600, "26/F", "2648 26/F", "B3", "B3", block="Tower SA2B", block1="ping"),
+            self.rec(700, "27", "27", "B4", "B4"),
+        ]
+        self_verify(recs)
+        self.assertEqual([r["sv"] for r in recs],
+                         ["agree", "neighbours", "unconfirmed", "agree", "unconfirmed", "agree", "agree"])
+        self.assertEqual((recs[0]["unit"], recs[0]["block"], recs[5]["floor"]), ("A9", "Tower 2", "26"))
+        self.assertEqual([r["block_ok"] for r in recs], [True] * 5 + [False, True])
+
+
 @unittest.skipUnless(HAVE_JAVA, "java is not installed, so Tabula cannot run")
 class LadderTests(unittest.TestCase):
     def test_samples(self):
         with tempfile.TemporaryDirectory() as d:
             for row in expected_rows():
+                if row["method"] == "reader_ocr" and not HAVE_TESSERACT:
+                    continue
                 with self.subTest(file=row["file"], why=row["why"]):
                     out = os.path.join(d, os.path.splitext(row["file"])[0] + ".csv")
                     rec = convert.convert_pdf(os.path.join(FIXTURES, row["file"]), out)

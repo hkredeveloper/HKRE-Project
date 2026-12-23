@@ -1,8 +1,8 @@
 # PDF -> CSV conversion check — runs the conversion tests on the sample PDFs in
 # tests/fixtures. No Google credentials, no scraping, nothing uploaded.
 #
-# Started by hand (Actions tab, Run workflow). Use it before merging a change to src/converters/: it shows that Java, Tabula
-# and PyMuPDF behave on GitHub's machine as they do locally, and the report step
+# Started by hand (Actions tab, Run workflow). Use it before merging a change to src/converters/: it shows that Java, Tabula,
+# Tesseract and PyMuPDF behave on GitHub's machine as they do locally, and the report step
 # prints the method and the time each sample takes here.
 
 name: Conversion check
@@ -12,7 +12,7 @@ on:
   # A manual run needs this file on the default branch, so pushes to the
   # development branch start it too.
   push:
-    branches: [sa-conversion-scripts]
+    branches: [sa-conversion-scripts, ocr-price-lists]
 
 permissions:
   contents: read
@@ -31,10 +31,11 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Java (Tabula)
+      - name: Install Java (Tabula) and Tesseract (OCR for price lists)
         run: |
           sudo apt-get update
-          sudo apt-get install -y openjdk-17-jre-headless
+          sudo apt-get install -y openjdk-17-jre-headless tesseract-ocr
+          tesseract --version | head -1
 
       - name: Install Python dependencies
         run: |

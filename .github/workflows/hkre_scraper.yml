@@ -84,10 +84,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Java (Tabula)
+      - name: Install Java (Tabula) and Tesseract (OCR for price lists)
         run: |
           sudo apt-get update
-          sudo apt-get install -y openjdk-17-jre-headless unzip
+          sudo apt-get install -y openjdk-17-jre-headless unzip tesseract-ocr
 
       - name: Install Python dependencies
         run: |

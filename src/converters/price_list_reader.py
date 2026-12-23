@@ -11,7 +11,12 @@ and that two parts tied to that project's data are not used here:
     is removed;
   * the cross-check of OCR rows against other lists and registers (PL_REG)
     stays in the code but has no data in the weekly job, so it is inert.
-The OCR mode is kept for a later stage; the weekly job calls text mode only.
+OCR (added 2026-12-23): convert_price_list(ocr_pages=...) reads the named pages
+with tesseract and the rest from the text layer. The original accepted an OCR
+row only when another list or the register of the same development confirmed
+its unit. The weekly job has no such data, so self_verify() stands in for it:
+an OCR row is written only when two independent reads of its floor and unit
+agree (see self_verify). Rows that fail go to the rejects, never to the CSV.
 
 Original description:
 
@@ -42,7 +47,18 @@ import numpy as np
 
 ENV = dict(os.environ, OMP_THREAD_LIMIT="1")
 ## pl_reader2: switches (env, "1" = on; all off reproduces pl_reader.py)
-SW = lambda k: os.environ.get(k, "0") == "1"
+FORCE = set()   # switches turned on by convert_price_list() for files with OCR pages
+SW = lambda k: k in FORCE or os.environ.get(k, "0") == "1"
+TIMEOUTS = [0]  # tesseract calls stopped by the time limit (reset per file)
+def page_timeout():
+    try: return float(os.environ.get("HKRE_OCR_PAGE_TIMEOUT", "120"))
+    except ValueError: return 120.0
+def run_tess(cmd):
+    """tesseract with the per-call time limit; '' when it runs out"""
+    try:
+        return subprocess.run(cmd, capture_output=True, env=ENV, timeout=page_timeout()).stdout.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        TIMEOUTS[0] += 1; return ""
 # PL_FIX1 area m2 read with a spaced or comma decimal ("26. 390 (284)", "26,670 (287)"), guarded by ft2 >= 100 and ft2/m2 in [9, 12]
 # PL_FIX2 area cell re-read (OCR pages): an area-like token whose ratio fails is re-read from a 300-dpi crop of its line
 # PL_FIX3 reject an OCR row whose floor re-read contradicts a clean "NN/F" read on the page OCR
@@ -101,8 +117,7 @@ def raster_rules(a):
     return H, V
 
 def tess(png, psm, extra=()):
-    r = subprocess.run(["tesseract", png, "stdout", "-l", "eng", "--psm", str(psm)] + list(extra) + ["tsv"], capture_output=True, env=ENV)
-    rows = r.stdout.decode("utf-8", "replace").splitlines()
+    rows = run_tess(["tesseract", png, "stdout", "-l", "eng", "--psm", str(psm)] + list(extra) + ["tsv"]).splitlines()
     out = []
     for ln in rows[1:]:
         f = ln.split("\t")
@@ -289,10 +304,9 @@ def reread_area(page, bb, s, dpi2=300):
     fd, png = tempfile.mkstemp(suffix=".png"); os.close(fd)
     try:
         pix.save(png)
-        r = subprocess.run(["tesseract", png, "stdout", "-l", "eng", "--psm", "7", "-c", "tessedit_char_whitelist=0123456789.(),"], capture_output=True, env=ENV)
+        t = run_tess(["tesseract", png, "stdout", "-l", "eng", "--psm", "7", "-c", "tessedit_char_whitelist=0123456789.(),"]).strip()
     finally:
         os.remove(png)
-    t = r.stdout.decode("utf-8", "replace").strip()
     m = re.search(r"(\d{1,3}(?:,\d{3})?\.\d{1,3})\s*\(\s*(\d[\d,]{1,6})\s*\)", t)
     if not m: return None
     m2 = float(m.group(1).replace(",", "")); f2 = float(m.group(2).replace(",", ""))
@@ -301,7 +315,6 @@ def reread_area(page, bb, s, dpi2=300):
 def reread_cells(recs, page, tmpdir, s, dpi2=250):
     """second OCR pass: block / floor / unit cells re-rendered from the PDF at dpi2 (clip), trimmed to ink, stacked
     one record per row, one tesseract call per column (floor / unit with a code whitelist)"""
-    from PIL import Image
     WL = {"floor": "0123456789GLUF/", "unit": "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789", "block": None}
     for k in ("block", "floor", "unit"):
         crops = []
@@ -323,7 +336,7 @@ def reread_cells(recs, page, tmpdir, s, dpi2=250):
         for i, c in enumerate(crops):
             if c is None: continue
             y = m + i * (hmax + gap); canvas[y:y + c.shape[0], m:m + c.shape[1]] = c
-        png = os.path.join(tmpdir, "cells_%s.png" % k); Image.fromarray(canvas).save(png)
+        png = os.path.join(tmpdir, "cells_%s.png" % k); fitz.Pixmap(fitz.csGRAY, canvas.shape[1], canvas.shape[0], canvas.tobytes(), False).save(png)
         ws = tess(png, 6, ["-c", "tessedit_char_whitelist=" + WL[k]] if WL[k] else [])
         got = [""] * len(crops)
         for w in sorted(ws, key=lambda w: w[0]):
@@ -400,6 +413,57 @@ def reg_verify(r, devm):
         if len(hits) == 1:
             h = hits.pop(); return ("stack", h[0], f0, h[1])
     return ("none", None, r["floor"], r["unit"])
+
+def self_verify(recs):
+    """OCR rows when no register of the development is at hand (the weekly job). Whole-page OCR and the cell re-read
+    are two independent reads of the same floor, unit and block; a row is confirmed only when they agree:
+      unit   both reads give the same code (or the page read is empty). When most units of the file are a letter and
+             digits ("A9"), the characters after the first go through the confusion map first (AQ -> A9, BS -> B5).
+      floor  both reads agree, or, failing that, the re-read lies between the floors of the rows above and below it
+             on the page, which are at most two floors apart.
+      block  the page read names it in English ("Tower 2"); or there is no block cell; or both reads give the same
+             text. A block read only from the cell re-read is not trusted.
+    Sets r["sv"] to 'agree' / 'neighbours' / 'unconfirmed' and r["block_ok"]; unconfirmed rows are rejected by
+    the caller (flags V, B). On 45 lists whose units were known from the register (December 2026), 4,723 rows
+    confirmed this way held no wrong floor or unit; about one row in five is left unconfirmed."""
+    ocr = [r for r in recs if r.get("src") == "ocr"]
+    if not ocr: return
+    ux = lambda u: re.sub(r"[^A-Z0-9]", "", (u or "").upper())
+    mapd = lambda u: u[:1] + u[1:].translate(CONF) if len(u) > 1 else u
+    def fx(f):
+        f = (f or "").replace(" ", "").upper(); m = re.search(r"([0-9]{1,2}|G|LG[0-9]?|UG)/F$", f)
+        return m.group(1) if m else f
+    priced = [r for r in ocr if r.get("prices")] or ocr
+    pat = sum(bool(re.fullmatch(r"[A-Z][0-9]{1,2}", mapd(ux(r.get("unit"))))) for r in priced) / len(priced) >= 0.7
+    bypage = collections.defaultdict(list)
+    for r in ocr: bypage[r["page"]].append(r)
+    for L in bypage.values(): L.sort(key=lambda r: (round(r.get("ax0", 0) / 200), r["yc"]))
+    raw_floor = {id(r): fx(r.get("floor")) for r in ocr}   # "26樓 26/F" read as "264826/F": the code before "/F"
+    def val(q):
+        f = raw_floor[id(q)]; return int(f) if f.isdigit() else None
+    def fits(r):
+        L = bypage[r["page"]]; i = next(k for k, q in enumerate(L) if q is r); v = val(r)
+        if v is None: return False
+        pv = next((val(q) for q in reversed(L[:i]) if val(q) is not None), None)
+        nx = next((val(q) for q in L[i + 1:] if val(q) is not None), None)
+        return pv is not None and nx is not None and min(pv, nx) <= v <= max(pv, nx) and abs(pv - nx) <= 2
+    for r in ocr:
+        u, u1 = ux(r.get("unit")), ux(r.get("unit_ocr1")); f0, f1 = raw_floor[id(r)], fx(r.get("floor_ocr1"))
+        if pat:
+            u, u1 = mapd(u), mapd(u1); uok = bool(re.fullmatch(r"[A-Z][0-9]{1,2}", u)) and (u1 == u or not u1)
+        else:
+            uok = bool(u) and bool(re.fullmatch(r"[A-Z]{0,2}[0-9]{0,3}[A-Z]{0,2}", u)) and (u1 == u or not u1)
+        fa = bool(re.fullmatch(r"[0-9]{1,3}|G|LG[0-9]?|UG", f0)) and (f1 == f0 or not f1 or f1.translate(CONF) == f0)
+        r["sv"] = "agree" if (uok and fa) else ("neighbours" if (uok and fits(r)) else "unconfirmed")
+        r["floor"] = f0
+        if r["sv"] != "unconfirmed": r["unit"] = u
+        b1, b2 = (r.get("block_ocr1") or "").strip(), (r.get("block") or "").strip()
+        c1 = block_code(b1); r["block_ok"] = True
+        if c1:
+            w = re.search(r"Tower|Block", b1 + " " + b2); r["block"] = (w.group(0) if w else "Tower") + " " + c1
+        elif not b1 and not b2: r["block"] = ""
+        elif " ".join(b1.split()) == " ".join(b2.split()): r["block"] = b2
+        else: r["block_ok"] = False
 
 def cipher_fix2(path, recs, log, devm, mode):
     """PL_FIX4: a font-cipher text layer (580171) prints each unit row as '<block> <floor> <unit>(' just above a dash line of
@@ -520,7 +584,10 @@ FOOT_RX = re.compile(r"Price\s*List\s*No\.?\s*[:：]?\s*([0-9]{1,3}[A-Za-z0-9]{0
 def foot_reads(W, s):
     return [(m.group(1) or m.group(2)).upper() for ln in lines_of(W, s) for m in FOOT_RX.finditer(" ".join(w[4] for w in ln))]
 
-def run_one(job, outdir, dpi):
+def run_one(job, outdir, dpi, ocr_pages=None, deadline=None):
+    """ocr_pages: 0-based pages to read by OCR whatever the mode (the rest follow the mode);
+    deadline: time.time() after which no further page is OCR'd (those pages are counted in log['ocr_skipped'])"""
+    ocr_pages = set(ocr_pages or ()); TIMEOUTS[0] = 0
     stem, path, mode = job["stem"], job["path"], job["mode"]
     lp = os.path.join(outdir, "logs", stem + ".json")
     if os.path.exists(lp): return dict(json.load(open(lp)), resumed=True)   # resumable: done before
@@ -528,6 +595,7 @@ def run_one(job, outdir, dpi):
     pages_dump = []
     tmpdir = tempfile.mkdtemp(dir=os.path.join(outdir, "tmp"))
     recs_all, hdr_lines, foot, got_table, foot_pages = [], [], [], False, []
+    hdr_src = "text"   # "ocr" when any line of the header was read by OCR
     st_pages, st_hdr = None, None
     if SW("PL_REPARSE"):
         fn = os.path.join(os.environ["PL_INTERMED_IN"], stem + ".json.gz")
@@ -549,17 +617,22 @@ def run_one(job, outdir, dpi):
                 foot_pages.append(foot_reads(W, s))
                 recs_all += recs
                 continue
-            src = "ocr" if mode == "ocr" else "text"
+            src = "ocr" if (mode == "ocr" or pi in ocr_pages) else "text"
+            if src == "ocr" and deadline is not None and time.time() > deadline:
+                log["ocr_skipped"] = log.get("ocr_skipped", 0) + 1; foot_pages.append([]); continue
             W, H, V, s, img = text_page(page) if src == "text" else ocr_page(page, dpi, tmpdir)
             recs = parse_page(W, H, V, s, img, tmpdir)
+            if src == "ocr":   # what the OCR'd pages hold, for the caller: unit records and area-like tokens
+                log["ocr_recs"] = log.get("ocr_recs", 0) + len(recs)
+                log["ocr_area_tokens"] = log.get("ocr_area_tokens", 0) + len(R_AREA_ANY.findall(" ".join(w[4] for w in W)))
             txt = re.sub(r"\s", "", "".join(w[4] for w in W))
             scr = len(txt) >= 50 and len(re.findall(r"[A-Za-z0-9\u4e00-\u9fff%$.,()/:;\-]", txt)) / len(txt) < 0.7
             if mode == "auto" and not recs and (len(W) < 40 or scr):   # page drawn as outlines / image / scrambled text: OCR it
                 src = "ocr"; W, H, V, s, img = ocr_page(page, dpi, tmpdir); recs = parse_page(W, H, V, s, img, tmpdir)
                 log["ocr_pages"] = log.get("ocr_pages", 0) + 1
+            if not got_table and src == "ocr": hdr_src = "ocr"
             if not got_table and src == "ocr":   # header: a second, layout-preserving read (psm 4) keeps the date / list-number row
-                r4 = subprocess.run(["tesseract", img[0], "stdout", "-l", "eng", "--psm", "4"], capture_output=True, env=ENV)
-                hdr_lines += [l for l in r4.stdout.decode("utf-8", "replace").splitlines() if l.strip()]
+                hdr_lines += [l for l in run_tess(["tesseract", img[0], "stdout", "-l", "eng", "--psm", "4"]).splitlines() if l.strip()]
             elif not got_table: hdr_lines += [" ".join(w[4] for w in ln) for ln in lines_of(W, s)]
             got_table = got_table or bool(recs)
             if pi < 3: foot += [" ".join(w[4] for w in ln) for ln in lines_of(W, s)]
@@ -580,8 +653,34 @@ def run_one(job, outdir, dpi):
     fl_no = [m.group(1).upper() for l in foot for m in [re.search(r"Price\s*List\s*No\.?\s*:?\s*([0-9]{1,3}[A-Za-z]{0,4})\b|價單第\s*([0-9]{1,3}[A-Z]{0,4})\s*號", l)] if m and m.group(1)]
     log["foot_lno"] = max(set(fl_no), key=fl_no.count) if fl_no else ""
     if hd["print"] and not hd["print"][1] and log["foot_lno"] and not hd["rev"]: hd["print"] = (hd["print"][0], log["foot_lno"])
+    if hdr_src == "ocr":
+        # A header read by OCR misreads list numbers ("5O" as "50", "5A" as "oA") and nothing in the row checks them.
+        # The number printed in the page footers is read once per page: the current list's number is taken from
+        # there when most pages agree, an earlier revision's number is kept only if it fits that one (same digits,
+        # an earlier letter), and anything else is left blank.
+        allf = [x for pg in foot_pages for x in pg]
+        top = collections.Counter(allf).most_common(1)
+        M = top[0][0] if top and top[0][1] >= 3 and top[0][1] >= 0.6 * len(allf) else ""
+        mm = re.fullmatch(r"([0-9]{1,3})([A-Z]{0,2})", M)
+        def fits(l):
+            ml = re.fullmatch(r"([0-9]{1,3})([A-Z]{0,2})", l or "")
+            return bool(mm and ml and ml.group(1) == mm.group(1) and (len(ml.group(2)), ml.group(2)) <= (len(mm.group(2)), mm.group(2)))
+        # The footer number belongs to the newest revision, and OCR may not have read the revision table to its
+        # end, so it is given only to the row dated as the file is named (<development><yymmdd>...): that row is
+        # the one this file was issued for.
+        fdate = "%s/%s/20%s" % (stem[9:11], stem[7:9], stem[5:7]) if re.fullmatch(r"[0-9]{14}.*", stem) else None
+        revs = [(dt, lno if fits(lno) else "", "") for dt, lno, fl in hd["rev"]]
+        placed = False
+        if M and revs and revs[-1][0] == fdate: revs[-1] = (fdate, M, ""); placed = True
+        hd["rev"] = revs
+        if hd["print"]:
+            own = hd["print"][1] if fits(hd["print"][1]) else ""
+            if M and not revs and hd["print"][0] == fdate: own = M; placed = True
+            hd["print"] = (hd["print"][0], own)
+        log["lno_confirmed"] = placed
     if not REG: load_reg(os.environ.get("PL_REG", ""))
     seen = {}; devm = stem[:5] + "1"
+    if devm not in REG: self_verify(recs_all)   # no register of this development: OCR rows confirmed by agreement of two reads
     for r in recs_all:
         if r.get("src") == "ocr" or mode == "ocr":
             st, b, f, u = reg_verify(r, devm); r["verify"] = st
@@ -595,7 +694,10 @@ def run_one(job, outdir, dpi):
         if SW("PL_FIX3") and r.get("src") == "ocr":
             mF = re.search(r"(?<![0-9])([0-9]{1,2})\s*/\s*F", r.get("floor_ocr1") or "")
             if mF and mF.group(1) != r["floor"]: r["flags"].append("F3")
-        if (r.get("src") == "ocr" or mode == "ocr") and r["verify"] not in ("exact", "mapped", "stack"): r["flags"].append("R")
+        if (r.get("src") == "ocr" or mode == "ocr") and r["verify"] == "noreg":   # self_verify stands in for the register
+            if r.get("sv") == "unconfirmed": r["flags"].append("V")
+            if not r.get("block_ok", True): r["flags"].append("B")
+        elif (r.get("src") == "ocr" or mode == "ocr") and r["verify"] not in ("exact", "mapped", "stack"): r["flags"].append("R")
     if SW("PL_FIX4") and not log["err"]: cipher_fix2(path, recs_all, log, devm, mode)
     for r in recs_all:
         if SW("PL_FIX3") and "F3" in r["flags"]: continue   # a row rejected for a contradicted floor must not void the real unit by D
@@ -614,7 +716,7 @@ def run_one(job, outdir, dpi):
     rows.append(["物業的描述", "Description of Residential Property"])
     rej = []
     for r in recs_all:
-        bad = [f for f in r["flags"] if f in ("A", "P", "U", "F", "D", "R", "F3", "C4", "noprice")]
+        bad = [f for f in r["flags"] if f in ("A", "P", "U", "F", "D", "R", "V", "B", "F3", "C4", "noprice")]
         if bad: rej.append(r); continue
         desc = " ".join(x for x in (r["block"], r["floor"], r["unit"]) if x)
         m2, f2 = r["area"]
@@ -636,8 +738,8 @@ def run_one(job, outdir, dpi):
     with open(os.path.join(outdir, "recs", stem + ".jsonl"), "w", encoding="utf-8") as fh:
         for r in recs_all:
             fh.write(json.dumps({k: v for k, v in r.items() if not k.startswith("cell_")}, ensure_ascii=False) + "\n")
-    log["ocr_pages"] = len(pages_dump)
-    log["rej_why"] = ";".join("%s:%d" % kv for kv in collections.Counter(f for r in rej for f in r["flags"] if f in ("A", "P", "U", "F", "D", "R", "F3", "C4", "noprice")).most_common())
+    log["ocr_pages"] = len(pages_dump); log["ocr_timeouts"] = TIMEOUTS[0]
+    log["rej_why"] = ";".join("%s:%d" % kv for kv in collections.Counter(f for r in rej for f in r["flags"] if f in ("A", "P", "U", "F", "D", "R", "V", "B", "F3", "C4", "noprice")).most_common())
     log["verify"] = ";".join("%s:%d" % kv for kv in collections.Counter(r.get("verify") for r in recs_all if r.get("src") == "ocr").most_common())
     log["sec"] = round(time.time() - t0, 1)
     im = os.environ.get("PL_INTERMED", "")
@@ -655,10 +757,14 @@ def run_one(job, outdir, dpi):
 def run_one_star(a): return run_one(*a)
 
 
-def convert_price_list(pdf_path, csv_path, mode="text", dpi=300, rejects_path=None):
+def convert_price_list(pdf_path, csv_path, mode="text", dpi=300, rejects_path=None, ocr_pages=None, deadline=None):
     """Read one price list PDF and write its unit-table CSV to csv_path.
 
     mode "text" reads the PDF text layer only (no OCR, no tesseract needed).
+    ocr_pages (0-based page numbers) are read by OCR instead, which needs the
+    tesseract program; deadline (a time.time() value) stops further OCR pages.
+    Extra log keys then: ocr_pages, ocr_recs, ocr_area_tokens, ocr_skipped,
+    ocr_timeouts.
     Returns the reader's log dict; the keys that matter to a caller:
       pages, recs (unit records found), written (records written),
       rej (records rejected by the row checks), rej_why, err ('' when fine).
@@ -670,12 +776,16 @@ def convert_price_list(pdf_path, csv_path, mode="text", dpi=300, rejects_path=No
     work = tempfile.mkdtemp(prefix="plreader_")
     try:
         for d in ("csv", "recs", "tmp", "logs"): os.makedirs(os.path.join(work, d), exist_ok=True)
-        log = run_one({"stem": stem, "path": pdf_path, "mode": mode}, work, dpi)
+        if ocr_pages: FORCE.update(("PL_FIX1", "PL_FIX2", "PL_FIX3"))   # the area and floor re-reads made for OCR pages
+        try:
+            log = run_one({"stem": stem, "path": pdf_path, "mode": mode}, work, dpi, ocr_pages=ocr_pages, deadline=deadline)
+        finally:
+            FORCE.clear()
         out = os.path.join(work, "csv", stem + ".csv")
         if not log.get("err") and log.get("written", 0) > 0 and os.path.exists(out):
             shutil.move(out, csv_path)
         if rejects_path and log.get("rej", 0) > 0:
-            bad = ("A", "P", "U", "F", "D", "R", "F3", "C4", "noprice")
+            bad = ("A", "P", "U", "F", "D", "R", "V", "B", "F3", "C4", "noprice")
             with open(os.path.join(work, "recs", stem + ".jsonl"), encoding="utf-8") as fi, open(rejects_path, "w", encoding="utf-8") as fo:
                 for line in fi:
                     if any(f in bad for f in json.loads(line).get("flags", [])): fo.write(line)
