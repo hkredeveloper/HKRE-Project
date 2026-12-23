@@ -91,7 +91,9 @@ jobs:
 
       # Register OCR checks every value with tesseract's older recogniser as well. The packaged data has only
       # the newer one; the full English file comes from the tesseract-ocr project, pinned by tag and checksum.
+      # If the download or its checksum fails the run goes on; scanned registers are then reported as needing OCR.
       - name: Tesseract data with the older recogniser (OCR for registers)
+        continue-on-error: true
         run: |
           mkdir -p "$RUNNER_TEMP/tessdata_legacy"
           curl -sSfL --retry 3 -o "$RUNNER_TEMP/tessdata_legacy/eng.traineddata" \
