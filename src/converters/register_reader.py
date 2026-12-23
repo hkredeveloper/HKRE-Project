@@ -8,8 +8,10 @@ A register is a ruled table. For each page the reader
   1. renders the page and turns it upright (scans are often sideways);
   2. finds the table rules in the image and from them the rows and columns;
   3. reads the page once with tesseract and puts each word in its cell;
-  4. reads the date, price, block, floor and unit cells twice more, cut out
-     of the image: stacked in one picture, and each cell alone, enlarged.
+  4. reads the date, price, block, floor and unit cells five ways (see
+     cell_reads): cut out and stacked, the same smoothed, the same from a
+     rendering at twice the resolution, each cell alone, and the column as
+     it stands. Only the characters a column can hold are allowed.
 It writes one CSV row per transaction in the column order of the form, the
 layout Tabula gives for an ordinary register:
   11 columns  (A) PASP date, (B) ASP date, (C) termination date, block,
@@ -19,10 +21,14 @@ layout Tabula gives for an ordinary register:
               and unit.
 
 Nothing in a register row can be checked by arithmetic, so a row is written
-only when the reads agree on its dates, price, block, floor and unit, the
+only when at least four of the five reads give the same value and none gives
+another, for each of its dates, price, block, floor and unit, the
 dates are real dates, the agreement for sale is not dated before the
 preliminary one, and its unit is of the kind (letters or digits) most units in
-the file are. Other rows are counted as rejected and never written. The
+the file are. All five reads come from one recogniser, which can be wrong the same way every
+time (on one 200 dpi fax scan it reads a clear $18,000,000 as $28,000,000 in
+four reads of six), so the rule is agreement without exception, not a majority.
+Other rows are counted as rejected and never written. The
 text columns (F) price revisions, (G) terms of payment and (H) related party
 are left empty: they are free text, mostly Chinese, that no second read can
 vouch for.
@@ -116,19 +122,36 @@ def _cells_text(words, band):
     return [" ".join(c) for c in out]
 
 
-def reread(a, boxes, tmpdir, whitelist=None):
-    """Second read: the cells (x0, y0, x1, y1) cut out, stacked one under the other, read in one tesseract call."""
-    crops = []
-    for x0, y0, x1, y1 in boxes:
-        sub = a[int(y0) + 8:int(y1) - 8, int(x0) + 8:max(int(x0) + 8, int(x1) - 8)]
-        ink = np.where(sub < 140) if sub.size else ([], [])
-        crops.append(sub[ink[0].min():ink[0].max() + 1, ink[1].min():ink[1].max() + 1] if len(ink[0]) else None)
+def _crop(a, box, pad=8):
+    x0, y0, x1, y1 = [int(v) for v in box]
+    sub = a[y0 + pad:y1 - pad, x0 + pad:max(x0 + pad, x1 - pad)]
+    ink = np.where(sub < 140) if sub.size else ([], [])
+    if not len(ink[0]):
+        return None
+    return sub[ink[0].min():ink[0].max() + 1, ink[1].min():ink[1].max() + 1]
+
+
+def _smooth(c, k=2):
+    """A crop blurred, enlarged k times and blurred again: the jagged edges of a 1-bit fax scan read better."""
+    def blur(b):
+        q = np.pad(b, 1, mode="edge")
+        return (q[:-2, :-2] + q[:-2, 1:-1] + q[:-2, 2:] + q[1:-1, :-2] + 2 * q[1:-1, 1:-1] + q[1:-1, 2:]
+                + q[2:, :-2] + q[2:, 1:-1] + q[2:, 2:]) / 10
+    return blur(np.kron(blur(c.astype(np.float32)), np.ones((k, k), np.float32))).astype(np.uint8)
+
+
+def _wl(whitelist):
+    return ["-c", "tessedit_char_whitelist=" + whitelist] if whitelist else []
+
+
+def read_stack(crops, tmpdir, whitelist=None):
+    """The crops one under the other in one picture, read in one tesseract call."""
     got = [""] * len(crops)
-    if not any(c is not None for c in crops):
+    cs = [c for c in crops if c is not None]
+    if not cs:
         return got
-    hmax = max(c.shape[0] for c in crops if c is not None)
-    wmax = max(c.shape[1] for c in crops if c is not None)
-    gap, m = max(40, int(hmax * 0.8)), 50
+    hmax, wmax = max(c.shape[0] for c in cs), max(c.shape[1] for c in cs)
+    gap, m = max(40, int(hmax * 0.5)), 50
     canvas = np.full((2 * m + len(crops) * (hmax + gap), 2 * m + wmax), 255, np.uint8)
     for i, c in enumerate(crops):
         if c is not None:
@@ -136,33 +159,74 @@ def reread(a, boxes, tmpdir, whitelist=None):
             canvas[y:y + c.shape[0], m:m + c.shape[1]] = c
     png = os.path.join(tmpdir, "cells.png")
     _png(canvas, png)
-    extra = ["-c", "tessedit_char_whitelist=" + whitelist] if whitelist else []
-    ws = tess(png, 6, extra)
-    for w in sorted(ws, key=lambda w: (round(w[1] / 15), w[0])):
+    for w in sorted(tess(png, 6, _wl(whitelist)), key=lambda w: (round(w[1] / 15), w[0])):
         i = int(((w[1] + w[3]) / 2 - m + gap / 2) // (hmax + gap))
         if 0 <= i < len(crops):
             got[i] = (got[i] + " " + w[4]).strip()
     return got
 
 
-def read_alone(a, boxes, tmpdir, whitelist=None):
-    """Third read: each cell by itself, enlarged, as one line of text (a different cut and scale from reread())."""
+def read_single(crops, tmpdir, whitelist=None):
+    """Each crop by itself, as one line of text."""
     out = []
     png = os.path.join(tmpdir, "one.png")
-    for x0, y0, x1, y1 in boxes:
-        sub = a[int(y0) + 8:int(y1) - 8, int(x0) + 8:max(int(x0) + 8, int(x1) - 8)]
-        ink = np.where(sub < 140) if sub.size else ([], [])
-        if not len(ink[0]):
+    for c in crops:
+        if c is None:
             out.append("")
             continue
-        c = sub[ink[0].min():ink[0].max() + 1, ink[1].min():ink[1].max() + 1]
-        c = np.kron(c, np.ones((2, 2), np.uint8))
-        canvas = np.full((c.shape[0] + 80, c.shape[1] + 80), 255, np.uint8)
-        canvas[40:40 + c.shape[0], 40:40 + c.shape[1]] = c
+        m = max(20, c.shape[0] // 2)
+        canvas = np.full((c.shape[0] + 2 * m, c.shape[1] + 2 * m), 255, np.uint8)
+        canvas[m:m + c.shape[0], m:m + c.shape[1]] = c
         _png(canvas, png)
-        extra = ["-c", "tessedit_char_whitelist=" + whitelist] if whitelist else []
-        out.append(" ".join(w[4] for w in tess(png, 7, extra)))
+        out.append(" ".join(w[4] for w in tess(png, 7, _wl(whitelist))))
     return out
+
+
+def read_strip(a, bands, col, tmpdir, whitelist=None):
+    """The column as it stands on the page, row rules wiped out, read in one call; lines go to the row they lie in."""
+    got = [""] * len(bands)
+    x0, x1 = int(min(b[2][col] for b in bands)) + 8, int(max(b[2][col + 1] for b in bands)) - 8
+    y0, y1 = int(bands[0][0]) + 8, int(bands[-1][1]) - 8
+    if x1 - x0 < 10 or y1 - y0 < 10:
+        return got
+    strip = a[y0:y1, x0:x1].copy()
+    for b in bands:
+        for y in (b[0], b[1]):
+            strip[max(0, int(y) - y0 - 8):max(0, int(y) - y0 + 8), :] = 255
+    m = 40
+    canvas = np.full((strip.shape[0] + 2 * m, strip.shape[1] + 2 * m), 255, np.uint8)
+    canvas[m:-m, m:-m] = strip
+    png = os.path.join(tmpdir, "strip.png")
+    _png(canvas, png)
+    for w in sorted(tess(png, 6, _wl(whitelist)), key=lambda w: (round(w[1] / 15), w[0])):
+        yc = (w[1] + w[3]) / 2 - m + y0
+        for i, b in enumerate(bands):
+            if b[0] < yc < b[1]:
+                got[i] = (got[i] + " " + w[4]).strip()
+                break
+    return got
+
+
+NEED, READS = 4, 5  # a value stands when at least NEED of the READS reads give it and none gives another
+
+
+def cell_reads(a, a2, bands, col, tmpdir, whitelist=None):
+    """Five reads of one column's cells: [per row][read]. a2 is the page rendered at twice the resolution of a."""
+    boxes = [(b[2][col], b[0], b[2][col + 1], b[1]) for b in bands]
+    c1 = [_crop(a, bx) for bx in boxes]
+    c2 = [_crop(a2, [2 * v for v in bx], 16) for bx in boxes]
+    reads = [read_stack(c1, tmpdir, whitelist),
+             read_stack([_smooth(c) if c is not None else None for c in c1], tmpdir, whitelist),
+             read_stack(c2, tmpdir, whitelist),
+             read_single(c1, tmpdir, whitelist),
+             read_strip(a, bands, col, tmpdir, whitelist)]
+    return [[r[i] for r in reads] for i in range(len(bands))], [c is None for c in c1]
+
+
+def agreed(values):
+    """The value the reads agree on, or None. values: one normalised value per read, None where a read is not valid."""
+    v = [x for x in values if x is not None]
+    return v[0] if len(v) >= NEED and len(set(v)) == 1 else None
 
 
 def norm_date(t):
@@ -182,18 +246,42 @@ def norm_date(t):
 
 
 def norm_price(t):
-    m = R_PRICE.search((t or "").replace(" ", ""))
-    return m.group(0).split(".")[0] if m else None
+    t = (t or "").replace(" ", "").replace("HK", "").replace("$", "")
+    t = re.sub(r"\.00$", "", t)
+    return t if re.fullmatch(r"\d{1,3}(,\d{3}){1,3}", t) and len(t) >= 7 else None
+
+
+def norm_floor(t):
+    """'12 & 13' -> '12 & 13', '5/F' -> '5', 'G/F' -> 'G'; None when it is not a floor."""
+    parts = [re.sub(r"/?F$", "", x) for x in re.split(r"[&,]", (t or "").replace(" ", "").upper())]
+    if not parts or not all(re.fullmatch(r"\d{1,2}|G|LG|UG", x) and x != "0" for x in parts):
+        return None
+    return " & ".join(parts)
 
 
 def norm_code(t):
-    t = re.sub(r"[^A-Za-z0-9/&,]", "", t or "").upper()
-    return t
+    return re.sub(r"[^A-Za-z0-9/&,]", "", t or "").upper()
 
 
-def read_page(a, tmpdir):
+def norm_unit(t):
+    t = norm_code(t)
+    return t if re.fullmatch(r"[A-Z0-9]{1,3}", t) else None
+
+
+def norm_text(t):
+    t = norm_code(t)
+    return t or None
+
+
+LETTERS, DIGITS = "ABCDEFGHJKLMNPQRSTUVWXYZ", "0123456789"
+
+
+def read_page(a, a2, tmpdir):
     """-> (rows written, rows rejected, table seen): rows are lists of 9 or 11 cells."""
+    a0 = a
     a, words = upright(a, tmpdir)
+    k = next((k for k in range(4) if np.rot90(a0, k).shape == a.shape and np.array_equal(np.rot90(a0, k), a)), 0)
+    a2 = np.rot90(a2, k)
     unplaced = 0
     bands = [b for b in grid(a) if len(b[2]) - 1 in (9, 10, 11)]
     # 10 columns: a form drawn without the parking-space column, when the two columns before the price hold
@@ -201,7 +289,7 @@ def read_page(a, tmpdir):
     ten = [b for b in bands if len(b[2]) - 1 == 10]
     if ten:
         data = [b for b in ten if R_PRICE.search(_cells_text(words, b)[6])]
-        cut = lambda i: reread(a, [(b[2][i], b[0], b[2][i + 1], b[1]) for b in data], tmpdir)
+        cut = lambda i: read_stack([_crop(a, (b[2][i], b[0], b[2][i + 1], b[1])) for b in data], tmpdir)
         fl, un = (cut(4), cut(5)) if data else ([], [])
         floorlike = sum(bool(re.fullmatch(r"[0-9]{1,2}(\s*[&,/]\s*[0-9]{1,2})*|G|LG|UG", t.strip())) for t in fl)
         unitlike = sum(bool(re.fullmatch(r"[A-Za-z0-9]{1,3}", t.strip())) for t in un)
@@ -210,7 +298,6 @@ def read_page(a, tmpdir):
         bands.sort()
         if not fits:
             unplaced = len(data)  # rows with a price whose columns could not be told apart
-    box = lambda b, i: (b[2][i], b[0], b[2][i + 1], b[1])
     cand = []
     for n in (11, 9):
         bn = [b for b in bands if len(b[2]) - 1 == n]
@@ -218,57 +305,59 @@ def read_page(a, tmpdir):
             continue
         # a row of transactions: a date or a price where the form has them (cells read alone; the page read misses many)
         price_i = 7 if n == 11 else 5
-        d0 = reread(a, [box(b, 0) for b in bn], tmpdir, "0123456789-/")
-        d1 = reread(a, [box(b, 1) for b in bn], tmpdir, "0123456789-/")
-        pr = reread(a, [box(b, price_i) for b in bn], tmpdir, "0123456789,.$HK")
-        cand = [(b, _cells_text(words, b)) for b, x, y, z in zip(bn, d0, d1, pr)
+        cut = lambda i, wl: read_stack([_crop(a, (b[2][i], b[0], b[2][i + 1], b[1])) for b in bn], tmpdir, wl)
+        d0, d1, pr = cut(0, DIGITS + "-/"), cut(1, DIGITS + "-/"), cut(price_i, DIGITS + ",.$HK")
+        cand = [b for b, x, y, z in zip(bn, d0, d1, pr)
                 if R_DATE.search(x.replace(" ", "")) or R_DATE.search(y.replace(" ", "")) or R_PRICE.search(z.replace(" ", ""))]
         if cand:
             break
     if not cand:
         return [], unplaced, bool(bands)
-    n = len(cand[0][1])
+    n = len(cand[0][2]) - 1
     price_i = 7 if n == 11 else 5
-    code_cols = [3, 4, 5, 6] if n == 11 else [3, 4]
-    second, third = {}, {}
-    for i, wl in [(0, "0123456789-/"), (1, "0123456789-/"), (2, "0123456789-/"), (price_i, "0123456789,.$HK")] + [(i, None) for i in code_cols]:
-        boxes = [box(b, i) for b, _ in cand]
-        second[i] = reread(a, boxes, tmpdir, wl)
-        third[i] = read_alone(a, boxes, tmpdir, wl)
-    rows, rejected = [], unplaced
-    for r, (b, cells) in enumerate(cand):
-        out = list(cells)
-        ok = True
-        ds = []
-        # a value stands when the two cell reads agree and the page read, where it read anything, says the same
-        for i in (0, 1, 2):
-            d1, d2, d3 = norm_date(cells[i]), norm_date(second[i][r]), norm_date(third[i][r])
-            if d2 is None or d2 != d3 or (d1 != d2 and cells[i].strip()):
-                ok = False
-            ds.append(d2)
-            out[i] = d2 or ""
-        p1, p2, p3 = norm_price(cells[price_i]), norm_price(second[price_i][r]), norm_price(third[price_i][r])
-        if not p2 or p2 != p3 or (p1 != p2 and cells[price_i].strip()) or len(p2.replace(",", "")) < 6:
-            ok = False
-        out[price_i] = "$" + (p2 or "")
-        for i in code_cols:
-            c1, c2, c3 = norm_code(cells[i]), norm_code(second[i][r]), norm_code(third[i][r])
-            if c2 != c3 or (c1 and c1 != c2):
-                ok = False
-            out[i] = " ".join(second[i][r].split())
-        if ok and not (ds[0] or ds[1]):
-            ok = False
-        if ok and ds[0] and ds[1]:
-            f = lambda s: datetime.datetime.strptime(s, "%d-%m-%Y")
-            if f(ds[1]) < f(ds[0]):
-                ok = False
-        for i in range(price_i + 1, n):  # (F), (G), (H): free text that no second read can vouch for
-            out[i] = ""
-        if ok:
-            rows.append(out)
+    # what each column holds: (index, characters allowed, normaliser)
+    cols = [(0, DIGITS + "-/", norm_date), (1, DIGITS + "-/", norm_date), (2, DIGITS + "-/", norm_date),
+            (price_i, DIGITS + ",.$HK", norm_price)]
+    if n == 11:
+        # units of a page are letters or digits: reading with only those characters allowed stops B being read as 8
+        first = [norm_code(t) for t in read_stack([_crop(a, (b[2][5], b[0], b[2][6], b[1])) for b in cand], tmpdir)]
+        first = [t for t in first if t]
+        alpha = sum(t.isalpha() for t in first)
+        digit = sum(t.isdigit() for t in first)
+        unit_wl = LETTERS if first and alpha >= 0.6 * len(first) else DIGITS if first and digit >= 0.6 * len(first) else None
+        cols += [(3, None, norm_text), (4, DIGITS + "&,/GLUF", norm_floor), (5, unit_wl, norm_unit), (6, None, norm_text)]
+    else:
+        cols += [(3, None, norm_text), (4, None, norm_text)]
+    rows, rejected = [[""] * n for _ in cand], unplaced
+    ok = [True] * len(cand)
+    for i, wl, norm in cols:
+        reads, empty = cell_reads(a, a2, cand, i, tmpdir, wl)
+        for r in range(len(cand)):
+            if empty[r]:
+                continue  # nothing printed in the cell
+            vals = [norm(x) for x in reads[r]]
+            if norm is norm_date and all(v == "" for v in vals if v is not None) and sum(v is not None for v in vals) >= NEED:
+                continue  # a dash: no date
+            v = agreed(vals)
+            if v is None:
+                ok[r] = False
+            elif i == price_i:
+                rows[r][i] = "$" + v
+            elif norm is norm_text:
+                rows[r][i] = " ".join(reads[r][0].split())
+            else:
+                rows[r][i] = v
+    out = []
+    for r, row in enumerate(rows):
+        good = ok[r] and row[price_i] and (row[0] or row[1])
+        if good and row[0] and row[1]:
+            f = lambda t: datetime.datetime.strptime(t, "%d-%m-%Y")
+            good = f(row[1]) >= f(row[0])
+        if good:
+            out.append(row)  # (F), (G), (H) stay empty: free text that no second read can vouch for
         else:
             rejected += 1
-    return rows, rejected, True
+    return out, rejected, True
 
 
 def ocr_register(pdf_path, csv_path, pages, dpi=300, deadline=None):
@@ -290,7 +379,9 @@ def ocr_register(pdf_path, csv_path, pages, dpi=300, deadline=None):
                     continue
                 pix = doc[pi].get_pixmap(dpi=dpi, colorspace=fitz.csGRAY)
                 a = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
-                got, rej, table = read_page(a, tmpdir)
+                pix2 = doc[pi].get_pixmap(dpi=2 * dpi, colorspace=fitz.csGRAY)
+                a2 = np.frombuffer(pix2.samples, dtype=np.uint8).reshape(pix2.height, pix2.width)
+                got, rej, table = read_page(a, a2, tmpdir)
                 log["ocr_pages"] += 1
                 log["tables"] += int(table)
                 log["rejected"] += rej
