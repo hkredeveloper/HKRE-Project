@@ -12,7 +12,7 @@ on:
   # A manual run needs this file on the default branch, so pushes to the
   # development branch start it too.
   push:
-    branches: [sa-conversion-scripts, ocr-price-lists, ocr-registers]
+    branches: [sa-conversion-scripts, ocr-price-lists, ocr-registers, ocr-sales-arrangements]
 
 permissions:
   contents: read
@@ -34,7 +34,7 @@ jobs:
       - name: Install Java (Tabula) and Tesseract (OCR for price lists)
         run: |
           sudo apt-get update
-          sudo apt-get install -y openjdk-17-jre-headless tesseract-ocr
+          sudo apt-get install -y openjdk-17-jre-headless tesseract-ocr tesseract-ocr-chi-tra
           tesseract --version | head -1
 
       - name: Install Python dependencies

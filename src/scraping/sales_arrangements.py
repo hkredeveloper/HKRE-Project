@@ -225,7 +225,12 @@ class SalesArrangementCollector:
         try:
             from src.converters.sales_arrangement_parser import convert_pdf_to_csv
 
-            convert_pdf_to_csv(str(pdf_path), str(csv_path), dev_id=dev_id)
+            info = convert_pdf_to_csv(str(pdf_path), str(csv_path), dev_id=dev_id)
+            how = (info or {}).get("text_method", "text")
+            if how == "ocr":
+                update_log(self.docs, f"SA CSV for {fname}: pages without text were read by OCR\n")
+            elif how == "needs_ocr":
+                update_log(self.docs, f"SA CSV for {fname}: pages without text could not be read (needs OCR)\n")
             if self._sa_csv_folder_id is None:
                 self._sa_csv_folder_id = get_or_create_drive_folder(
                     "Sales Arrangements CSV", self._parent_folder_id, self.drive_service

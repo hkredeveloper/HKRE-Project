@@ -654,7 +654,8 @@ def parse_row(r):
 # ------------------------------------------------- one CSV per PDF (Drive)
 PDF_CSV_FIELDS = ["code", "doc_type", "sa_no", "sale_date_first", "sale_date_max", "sale_method",
                   "n_units", "units_match", "issue_date", "notice_effective_date",
-                  "block", "floor", "flat", "withdrawn", "parse_ok", "unit_raw"]
+                  "block", "floor", "flat", "withdrawn", "parse_ok", "unit_raw",
+                  "text_method"]  # text_method: text, ocr or needs_ocr (see extract_pdf_text_ocr)
 
 
 def pdf_csv_rows(f, urows):
@@ -663,7 +664,7 @@ def pdf_csv_rows(f, urows):
                 sale_date_first=f["sale_date_first"], sale_date_max=f["sale_date_max"],
                 sale_method=f["sale_method"], n_units=f["n_units_last"],
                 units_match=f["units_match"], issue_date=f["issue_date"],
-                notice_effective_date=f["notice_effective_date"])
+                notice_effective_date=f["notice_effective_date"], text_method=f.get("text_method", ""))
     if not urows:
         return [dict(head, block="", floor="", flat="", withdrawn="", parse_ok="", unit_raw="")]
     return [dict(head, block=u["block"], floor=u["floor"], flat=u["flat"], withdrawn=u["withdrawn"],
@@ -685,11 +686,65 @@ def extract_pdf_text(pdf_path):
     return "\f".join(pages), len(pages)
 
 
+OCR_MIN_CHARS = 50  # a page with fewer characters of text has no usable text layer
+
+
+def ocr_available():
+    """True when OCR is switched on (HKRE_OCR, default on) and tesseract has English and Traditional Chinese."""
+    import shutil
+    import subprocess
+    if os.getenv("HKRE_OCR", "1").strip().lower() in ("0", "false", "no"):
+        return False
+    if not shutil.which("tesseract"):
+        return False
+    try:
+        langs = subprocess.run(["tesseract", "--list-langs"], capture_output=True, timeout=30).stdout.decode().split()
+    except Exception:
+        return False
+    return "eng" in langs and "chi_tra" in langs
+
+
+def extract_pdf_text_ocr(pdf_path, dpi=300, max_pages=None, page_timeout=300):
+    """
+    Text of a PDF with the pages that have no usable text layer read by
+    tesseract (eng+chi_tra), as the backfill did (scripts/convert_sales_arrangements.py ocr).
+    Returns (text, n_pages, method): method is "text" when no page needed OCR,
+    "ocr" when the pages that needed it were read, and "needs_ocr" when they
+    were not (OCR off or not installed, more than max_pages such pages, or a
+    page failed); the text then has only what the text layer gives.
+    """
+    import subprocess
+    import fitz  # PyMuPDF
+    if max_pages is None:
+        max_pages = int(os.getenv("HKRE_SA_OCR_MAX_PAGES", "20"))
+    with fitz.open(pdf_path) as doc:
+        pages = [p.get_text() for p in doc]
+        todo = [i for i, t in enumerate(pages) if len(t.strip()) < OCR_MIN_CHARS]
+        if not todo:
+            return "\f".join(pages), len(pages), "text"
+        if len(todo) > max_pages or not ocr_available():
+            return "\f".join(pages), len(pages), "needs_ocr"
+        method = "ocr"
+        for i in todo:
+            try:
+                png = doc[i].get_pixmap(dpi=dpi).tobytes("png")
+                res = subprocess.run(["tesseract", "stdin", "stdout", "-l", "eng+chi_tra", "--psm", "6"],
+                                     input=png, capture_output=True, timeout=page_timeout)
+                pages[i] = res.stdout.decode("utf-8", "replace")
+            except Exception:
+                method = "needs_ocr"
+    return "\f".join(pages), len(pages), method
+
+
 def convert_pdf_to_csv(pdf_path, csv_path, dev_id=""):
-    """Parse one SA PDF and write its CSV. Returns the file-level dict."""
-    text, n = extract_pdf_text(pdf_path)
+    """
+    Parse one SA PDF and write its CSV. Returns the file-level dict; its
+    text_method says how the text was obtained: "text", "ocr" (pages without a
+    text layer read by OCR) or "needs_ocr" (such pages could not be read).
+    """
+    text, n, method = extract_pdf_text_ocr(pdf_path)
     code = os.path.splitext(os.path.basename(pdf_path))[0]
-    row = {"code": code, "dev_id": str(dev_id), "pages": n, "method": "text", "text": text,
+    row = {"code": code, "dev_id": str(dev_id), "pages": n, "method": method, "text": text,
            "rel_path": f"{dev_id}/{os.path.basename(pdf_path)}"}
     f, urows = parse_row(row)
     write_pdf_csv(f, urows, csv_path)
