@@ -704,10 +704,116 @@ def ocr_available():
     return "eng" in langs and "chi_tra" in langs
 
 
+def _tess_text(a, timeout):
+    """Text of a grey image (numpy array) read by tesseract in English and Traditional Chinese."""
+    import subprocess
+    import fitz
+    import numpy as np
+    if a.size == 0 or not (a < 140).any():
+        return ""
+    png = fitz.Pixmap(fitz.csGRAY, a.shape[1], a.shape[0], np.ascontiguousarray(a).tobytes(), False).tobytes("png")
+    res = subprocess.run(["tesseract", "stdin", "stdout", "-l", "eng+chi_tra", "--psm", "6"],
+                         input=png, capture_output=True, timeout=timeout)
+    return res.stdout.decode("utf-8", "replace").strip()
+
+
+UNIT_TOKEN_RX = re.compile(r"(?:G|LG|UG|\d{1,2})[A-Z]|\d{1,3}")
+UNREAD = "OCR-UNREAD"  # stands in the text for a unit code two reads did not agree on; the parser cannot parse it
+
+
+def _unit_line(line):
+    """The unit codes of a line that is a list of them ('1A, 1B, 1C,'), else None."""
+    toks = [t for t in re.split(r"[\s,.;]+", line.strip()) if t]
+    if len(toks) >= 2 and sum(bool(UNIT_TOKEN_RX.fullmatch(t)) for t in toks) >= 0.8 * len(toks):
+        return toks
+    return None
+
+
+def reconcile_unit_lines(t1, t2):
+    """
+    t1 with the unit codes that a second read (t2) does not confirm replaced
+    by UNREAD. Lists of unit codes have no redundancy: 5J read as 51 is still
+    a valid-looking code, so one read cannot be trusted with them. Lines that
+    are lists of codes are paired in order; a code stands only where both
+    reads have the same code at the same place.
+    """
+    l1 = t1.split("\n")
+    i1 = [i for i, ln in enumerate(l1) if _unit_line(ln)]
+    u2 = [u for u in (_unit_line(ln) for ln in t2.split("\n")) if u]
+    if not i1:
+        return t1
+    same_lines = len(i1) == len(u2)
+    for k, i in enumerate(i1):
+        a = _unit_line(l1[i])
+        b = u2[k] if same_lines else None
+        if b is not None and len(a) == len(b):
+            out = [x if x == y else UNREAD for x, y in zip(a, b)]
+        else:
+            out = [UNREAD] * len(a)
+        l1[i] = ", ".join(out) + ","
+    return "\n".join(l1)
+
+
+def _read_cell(page, a, box, dpi, timeout):
+    """One cell (or strip) of the page image a: read once, and its lists of unit codes confirmed by a second read."""
+    import fitz
+    import numpy as np
+    x0, y0, x1, y1 = box
+    t1 = _tess_text(a[y0:y1, x0:x1], timeout)
+    if not any(_unit_line(ln) for ln in t1.split("\n")):
+        return t1
+    # the second read: the same cell rendered again at a higher resolution
+    f = 4 / 3
+    clip = fitz.Rect(x0, y0, x1, y1) * (72 / dpi)
+    pix = page.get_pixmap(dpi=int(dpi * f), colorspace=fitz.csGRAY, clip=clip)
+    b = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
+    return reconcile_unit_lines(t1, _tess_text(b, timeout))
+
+
+def ocr_page_text(page, dpi=300, timeout=300):
+    """
+    Text of one page by OCR, in the order a text layer gives it.
+
+    A notice is a ruled form: a label cell, then one or more value cells. Read
+    as a whole, tesseract goes across the columns, so a label and the values
+    of two batches come out interleaved line by line and the parser cannot
+    find its sections. Here the table rules are found in the image and each
+    cell is read by itself, row by row and left to right, with what stands
+    above and below the table read before and after. A page without rules is
+    read whole. Lists of unit codes are read twice (see reconcile_unit_lines).
+    Assumes an upright page that is not rotated in the PDF.
+    """
+    import fitz
+    import numpy as np
+    from .register_reader import grid
+
+    pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY)
+    a = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
+    try:
+        bands = grid(a)
+    except Exception:
+        bands = []
+    H, W = a.shape
+    cell = lambda x0, y0, x1, y1: _read_cell(page, a, (max(0, int(x0)), max(0, int(y0)), min(W, int(x1)), min(H, int(y1))),
+                                             dpi, timeout) if x1 - x0 > 12 and y1 - y0 > 12 else ""
+    if not bands:
+        return cell(0, 0, W, H)
+    pad = 6
+    out = [cell(0, 0, W, bands[0][0] - pad)]
+    for k, (y0, y1, edges) in enumerate(bands):
+        if k and y0 - bands[k - 1][1] > 25:  # text between two tables
+            out.append(cell(0, bands[k - 1][1] + pad, W, y0 - pad))
+        for x0, x1 in zip(edges, edges[1:]):
+            if x1 - x0 > 30:
+                out.append(cell(x0 + pad, y0 + pad, x1 - pad, y1 - pad))
+    out.append(cell(0, bands[-1][1] + pad, W, H))
+    return "\n\n".join(t for t in out if t)
+
+
 def extract_pdf_text_ocr(pdf_path, dpi=300, max_pages=None, page_timeout=300):
     """
     Text of a PDF with the pages that have no usable text layer read by
-    tesseract (eng+chi_tra), as the backfill did (scripts/convert_sales_arrangements.py ocr).
+    tesseract (eng+chi_tra), cell by cell (see ocr_page_text).
     Returns (text, n_pages, method): method is "text" when no page needed OCR,
     "ocr" when the pages that needed it were read, and "needs_ocr" when they
     were not (OCR off or not installed, more than max_pages such pages, or a
@@ -727,10 +833,7 @@ def extract_pdf_text_ocr(pdf_path, dpi=300, max_pages=None, page_timeout=300):
         method = "ocr"
         for i in todo:
             try:
-                png = doc[i].get_pixmap(dpi=dpi).tobytes("png")
-                res = subprocess.run(["tesseract", "stdin", "stdout", "-l", "eng+chi_tra", "--psm", "6"],
-                                     input=png, capture_output=True, timeout=page_timeout)
-                pages[i] = res.stdout.decode("utf-8", "replace")
+                pages[i] = ocr_page_text(doc[i], dpi=dpi, timeout=page_timeout)
             except Exception:
                 method = "needs_ocr"
     return "\f".join(pages), len(pages), method
