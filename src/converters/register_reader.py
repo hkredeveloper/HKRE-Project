@@ -8,10 +8,11 @@ A register is a ruled table. For each page the reader
   1. renders the page and turns it upright (scans are often sideways);
   2. finds the table rules in the image and from them the rows and columns;
   3. reads the page once with tesseract and puts each word in its cell;
-  4. reads the date, price, block, floor and unit cells five ways (see
-     cell_reads): cut out and stacked, the same smoothed, the same from a
-     rendering at twice the resolution, each cell alone, and the column as
-     it stands. Only the characters a column can hold are allowed.
+  4. reads the date, price, block, floor and unit cells with two different
+     recognisers, tesseract's newer one (five reads: cut out and stacked, the
+     same smoothed, the same from a rendering at twice the resolution, each
+     cell alone, the column as it stands) and its older one (four reads).
+     Only the characters a column can hold are allowed.
 It writes one CSV row per transaction in the column order of the form, the
 layout Tabula gives for an ordinary register:
   11 columns  (A) PASP date, (B) ASP date, (C) termination date, block,
@@ -20,14 +21,15 @@ layout Tabula gives for an ordinary register:
    9 columns  the same for houses: one house column instead of block, floor
               and unit.
 
-Nothing in a register row can be checked by arithmetic, so a row is written
-only when at least four of the five reads give the same value and none gives
-another, for each of its dates, price, block, floor and unit, the
-dates are real dates, the agreement for sale is not dated before the
-preliminary one, and its unit is of the kind (letters or digits) most units in
-the file are. All five reads come from one recogniser, which can be wrong the same way every
-time (on one 200 dpi fax scan it reads a clear $18,000,000 as $28,000,000 in
-four reads of six), so the rule is agreement without exception, not a majority.
+Nothing in a register row can be checked by arithmetic, and one recogniser can
+be wrong the same way in every read (on a 200 dpi fax scan the newer one reads
+a clear $18,000,000 as $28,000,000 nearly every time), so a value is written
+only when the two recognisers agree on it (see agreed). A row is written when
+that holds for each of its dates, price, block, floor and unit, the dates are
+real dates, the agreement for sale is not dated before the preliminary one,
+and its unit is of the kind (letters or digits) most units in the file are.
+The older recogniser needs the full eng.traineddata of the tesseract-ocr
+project in the folder HKRE_TESSDATA_LEGACY; without it no register is read.
 Other rows are counted as rejected and never written. The
 text columns (F) price revisions, (G) terms of payment and (H) related party
 are left empty: they are free text, mostly Chinese, that no second read can
@@ -144,7 +146,58 @@ def _wl(whitelist):
     return ["-c", "tessedit_char_whitelist=" + whitelist] if whitelist else []
 
 
-def read_stack(crops, tmpdir, whitelist=None):
+def legacy_dir():
+    """
+    Folder with an eng.traineddata that holds tesseract's older recogniser
+    (the file of the tesseract-ocr/tessdata repository; the packaged "fast"
+    data has only the newer one), from HKRE_TESSDATA_LEGACY, or None.
+    """
+    d = os.getenv("HKRE_TESSDATA_LEGACY", "").strip()
+    return d if d and os.path.exists(os.path.join(d, "eng.traineddata")) else None
+
+
+_LEGACY_OK = {}
+
+
+def legacy_available():
+    """True when the older recogniser can be run (data present and this tesseract build has the engine)."""
+    d = legacy_dir()
+    if not d:
+        return False
+    if d not in _LEGACY_OK:
+        tmp = tempfile.mkdtemp(prefix="rtleg_")
+        png = os.path.join(tmp, "t.png")
+        try:
+            _png(np.full((60, 200), 255, np.uint8), png)
+            r = subprocess.run(["tesseract", png, "stdout", "--tessdata-dir", d, "--oem", "0", "--psm", "7"],
+                               capture_output=True, env=ENV, timeout=60)
+            _LEGACY_OK[d] = r.returncode == 0
+        except Exception:
+            _LEGACY_OK[d] = False
+        finally:
+            if os.path.exists(png):
+                os.remove(png)
+            os.rmdir(tmp)
+    return _LEGACY_OK[d]
+
+
+def words(png, psm, whitelist=None, legacy=False):
+    """Words tesseract reads in an image, as (x0, y0, x1, y1, text): the newer recogniser, or the older one."""
+    if not legacy:
+        return tess(png, psm, _wl(whitelist))
+    r = subprocess.run(["tesseract", png, "stdout", "--tessdata-dir", legacy_dir(), "--oem", "0", "--psm", str(psm)]
+                       + _wl(whitelist) + ["-c", "tessedit_create_tsv=1"],
+                       capture_output=True, env=ENV, timeout=page_timeout())
+    out = []
+    for ln in r.stdout.decode("utf-8", "replace").splitlines()[1:]:
+        f = ln.split("\t")
+        if len(f) >= 12 and f[11].strip():
+            l, t, w, h = map(int, f[6:10])
+            out.append((l, t, l + w, t + h, f[11].strip()))
+    return out
+
+
+def read_stack(crops, tmpdir, whitelist=None, legacy=False):
     """The crops one under the other in one picture, read in one tesseract call."""
     got = [""] * len(crops)
     cs = [c for c in crops if c is not None]
@@ -159,14 +212,14 @@ def read_stack(crops, tmpdir, whitelist=None):
             canvas[y:y + c.shape[0], m:m + c.shape[1]] = c
     png = os.path.join(tmpdir, "cells.png")
     _png(canvas, png)
-    for w in sorted(tess(png, 6, _wl(whitelist)), key=lambda w: (round(w[1] / 15), w[0])):
+    for w in sorted(words(png, 6, whitelist, legacy), key=lambda w: (round(w[1] / 15), w[0])):
         i = int(((w[1] + w[3]) / 2 - m + gap / 2) // (hmax + gap))
         if 0 <= i < len(crops):
             got[i] = (got[i] + " " + w[4]).strip()
     return got
 
 
-def read_single(crops, tmpdir, whitelist=None):
+def read_single(crops, tmpdir, whitelist=None, legacy=False):
     """Each crop by itself, as one line of text."""
     out = []
     png = os.path.join(tmpdir, "one.png")
@@ -178,7 +231,7 @@ def read_single(crops, tmpdir, whitelist=None):
         canvas = np.full((c.shape[0] + 2 * m, c.shape[1] + 2 * m), 255, np.uint8)
         canvas[m:m + c.shape[0], m:m + c.shape[1]] = c
         _png(canvas, png)
-        out.append(" ".join(w[4] for w in tess(png, 7, _wl(whitelist))))
+        out.append(" ".join(w[4] for w in words(png, 7, whitelist, legacy)))
     return out
 
 
@@ -207,26 +260,52 @@ def read_strip(a, bands, col, tmpdir, whitelist=None):
     return got
 
 
-NEED, READS = 4, 5  # a value stands when at least NEED of the READS reads give it and none gives another
+NEED = 4  # of the five reads by the newer recogniser
 
 
 def cell_reads(a, a2, bands, col, tmpdir, whitelist=None):
-    """Five reads of one column's cells: [per row][read]. a2 is the page rendered at twice the resolution of a."""
+    """
+    Reads of one column's cells by the two recognisers: ([per row][5 reads],
+    [per row][4 reads], [per row] cell is empty). a2 is the page rendered at
+    twice the resolution of a.
+    """
     boxes = [(b[2][col], b[0], b[2][col + 1], b[1]) for b in bands]
     c1 = [_crop(a, bx) for bx in boxes]
     c2 = [_crop(a2, [2 * v for v in bx], 16) for bx in boxes]
-    reads = [read_stack(c1, tmpdir, whitelist),
-             read_stack([_smooth(c) if c is not None else None for c in c1], tmpdir, whitelist),
-             read_stack(c2, tmpdir, whitelist),
-             read_single(c1, tmpdir, whitelist),
-             read_strip(a, bands, col, tmpdir, whitelist)]
-    return [[r[i] for r in reads] for i in range(len(bands))], [c is None for c in c1]
+    cs = [_smooth(c) if c is not None else None for c in c1]
+    new = [read_stack(c1, tmpdir, whitelist),
+           read_stack(cs, tmpdir, whitelist),
+           read_stack(c2, tmpdir, whitelist),
+           read_single(c1, tmpdir, whitelist),
+           read_strip(a, bands, col, tmpdir, whitelist)]
+    old = [read_stack(c1, tmpdir, whitelist, True),
+           read_stack(cs, tmpdir, whitelist, True),
+           read_single(c1, tmpdir, whitelist, True),
+           read_single(cs, tmpdir, whitelist, True)]
+    rows = range(len(bands))
+    return [[r[i] for r in new] for i in rows], [[r[i] for r in old] for i in rows], [c is None for c in c1]
 
 
-def agreed(values):
-    """The value the reads agree on, or None. values: one normalised value per read, None where a read is not valid."""
-    v = [x for x in values if x is not None]
-    return v[0] if len(v) >= NEED and len(set(v)) == 1 else None
+def agreed(new, old, short=False):
+    """
+    The value the two recognisers agree on, or None. new, old: one normalised
+    value per read, None where a read is not valid. A value stands when
+      - at least NEED reads by the newer recogniser give it, none of them
+        gives another, and the older one gives it too (twice for a value of
+        one or two characters, where a chance match is likely); or
+      - at least two reads by the newer and three by the older give it, and
+        no other value does.
+    The newer recogniser alone is not enough: it can give the same wrong
+    value in every read (a clear $18,000,000 as $28,000,000).
+    """
+    cn = collections.Counter(x for x in new if x is not None)
+    co = collections.Counter(x for x in old if x is not None)
+    if len(cn) == 1:
+        v = next(iter(cn))
+        if cn[v] >= NEED and co.get(v, 0) >= (2 if short else 1):
+            return v
+    both = [v for v in cn if cn[v] >= 2 and co.get(v, 0) >= 3]
+    return both[0] if len(both) == 1 else None
 
 
 def norm_date(t):
@@ -331,14 +410,14 @@ def read_page(a, a2, tmpdir):
     rows, rejected = [[""] * n for _ in cand], unplaced
     ok = [True] * len(cand)
     for i, wl, norm in cols:
-        reads, empty = cell_reads(a, a2, cand, i, tmpdir, wl)
+        reads, reads_old, empty = cell_reads(a, a2, cand, i, tmpdir, wl)
         for r in range(len(cand)):
             if empty[r]:
                 continue  # nothing printed in the cell
-            vals = [norm(x) for x in reads[r]]
+            vals, vals_old = [norm(x) for x in reads[r]], [norm(x) for x in reads_old[r]]
             if norm is norm_date and all(v == "" for v in vals if v is not None) and sum(v is not None for v in vals) >= NEED:
                 continue  # a dash: no date
-            v = agreed(vals)
+            v = agreed(vals, vals_old, short=norm in (norm_floor, norm_unit, norm_text))
             if v is None:
                 ok[r] = False
             elif i == price_i:
@@ -369,6 +448,10 @@ def ocr_register(pdf_path, csv_path, pages, dpi=300, deadline=None):
     """
     t0 = time.time()
     log = {"ocr_pages": 0, "rows": 0, "rejected": 0, "skipped": 0, "tables": 0, "err": ""}
+    if not legacy_available():
+        log["err"] = "the second recogniser is not installed (HKRE_TESSDATA_LEGACY)"
+        log["sec"] = 0.0
+        return log
     rows = []
     tmpdir = tempfile.mkdtemp(prefix="rtreader_")
     try:
