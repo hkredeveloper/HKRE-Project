@@ -937,7 +937,10 @@ def process_single_dev_api(
     # they run before (and regardless of) the devm SB/RT/PO comparison.
     if sa_collector is not None and sa_files:
         try:
-            sa_collector.collect(dev_id, devm, sa_files)
+            # Same folder name as the price lists and registers of this
+            # development (section 4 below), so its PDFs sit together.
+            sa_folder_name = clean_property_data(_devm_identity_for_lookup(devm)).get("name") or None
+            sa_collector.collect(dev_id, devm, sa_files, folder_name=sa_folder_name)
         except Exception as exc:
             _log.warning("SA collection failed for dev_id=%s: %s", dev_id, exc)
             update_log(docs, f"Sales arrangements failed for dev_id {dev_id}: {exc}\n")

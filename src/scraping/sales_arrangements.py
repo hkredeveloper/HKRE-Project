@@ -140,6 +140,7 @@ class SalesArrangementCollector:
         self._sa_root_folder_id = None
         self._sa_csv_folder_id = None
         self._dev_folder_ids = {}
+        self._csv_folder_name = "Sales Arrangements CSV"
 
         self.converted = 0
         self.convert_failed = 0
@@ -193,7 +194,12 @@ class SalesArrangementCollector:
     # Drive
     # ------------------------------------------------------------------
     def set_run_context(self, version: str, parent_folder_id: str):
-        """Where uploads go: <parent_folder_id>/Sales Arrangements/<development>/."""
+        """
+        Parent folder of the uploads. PDFs go to <parent>/<folder_name>/ when
+        collect() is given a folder name (the weekly job: the development's
+        own folder, shared with its price lists and registers), otherwise to
+        <parent>/Sales Arrangements/<development> [devId]/ (the backfill).
+        """
         self.version = version
         if parent_folder_id != self._parent_folder_id:
             self._parent_folder_id = parent_folder_id
@@ -201,7 +207,14 @@ class SalesArrangementCollector:
             self._sa_csv_folder_id = None
             self._dev_folder_ids = {}
 
-    def _dev_folder(self, dev_name: str, dev_id: str) -> str:
+    def _dev_folder(self, dev_name: str, dev_id: str, folder_name: str = None) -> str:
+        if folder_name:
+            key = ("shared", folder_name)
+            if key not in self._dev_folder_ids:
+                self._dev_folder_ids[key] = get_or_create_drive_folder(
+                    folder_name, self._parent_folder_id, self.drive_service
+                )
+            return self._dev_folder_ids[key]
         label = f"{dev_name} [{dev_id}]" if dev_name else f"devId {dev_id}"
         if label in self._dev_folder_ids:
             return self._dev_folder_ids[label]
@@ -216,7 +229,9 @@ class SalesArrangementCollector:
     def _convert_and_upload_csv(self, pdf_path, fname, dev_id):
         """
         Parse the SA PDF into <code>.csv and upload it to
-        <run folder>/Sales Arrangements CSV/. Never raises: a conversion
+        <run folder>/Sales Arrangements/ (flat, like Prices and
+        Transactions; "Sales Arrangements CSV" in the backfill, where
+        "Sales Arrangements" holds the PDFs). Never raises: a conversion
         problem must not stop the PDF collection.
         """
         if os.getenv("HKRE_SA_CONVERT", "1").strip() in ("0", "false", "no"):
@@ -233,7 +248,7 @@ class SalesArrangementCollector:
                 update_log(self.docs, f"SA CSV for {fname}: pages without text could not be read (needs OCR)\n")
             if self._sa_csv_folder_id is None:
                 self._sa_csv_folder_id = get_or_create_drive_folder(
-                    "Sales Arrangements CSV", self._parent_folder_id, self.drive_service
+                    self._csv_folder_name, self._parent_folder_id, self.drive_service
                 )
             upload_file_to_gdrive(str(csv_path), csv_path.name, self.drive_service, self._sa_csv_folder_id)
             self.converted += 1
@@ -259,10 +274,14 @@ class SalesArrangementCollector:
             if f.get("file_id") and str(f["file_id"]) not in self.known_ids
         ]
 
-    def collect(self, dev_id, devm: dict, sa_files) -> int:
+    def collect(self, dev_id, devm: dict, sa_files, folder_name: str = None) -> int:
         """
         Download, upload and record SA files of one development that are not
         yet in the SA tab. Returns the number of files collected.
+
+        folder_name: name of the development's folder in the run folder, as
+        used for its price lists and registers; the PDFs go there. Without it
+        they go to Sales Arrangements/<development> [devId]/.
         """
         todo = self.new_files(sa_files)
         if not todo:
@@ -286,7 +305,11 @@ class SalesArrangementCollector:
             return 0
 
         update_log(self.docs, f"Sales arrangements: {len(todo)} new file(s)\n")
-        folder_id = self._dev_folder(dev_name, str(dev_id))
+        folder_id = self._dev_folder(dev_name, str(dev_id), folder_name)
+        csv_folder_name = "Sales Arrangements" if folder_name else "Sales Arrangements CSV"
+        if csv_folder_name != self._csv_folder_name:
+            self._csv_folder_name = csv_folder_name
+            self._sa_csv_folder_id = None
         local_dir = Path(__file__).resolve().parents[2] / "data" / self.version / "sales arrangements"
         local_dir.mkdir(parents=True, exist_ok=True)
 
